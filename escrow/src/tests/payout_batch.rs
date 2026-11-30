@@ -281,3 +281,76 @@ fn claim_progress_tracks_push_batch_and_mixed_pull_push() {
         (3, 3, client.get_distributed_principal())
     );
 }
+
+// ── get_investor_claim_statuses tests ────────────────────────────────────────
+
+#[test]
+fn test_get_investor_claim_statuses_order_and_mix() {
+    let env = Env::default();
+    let (client, _token, _contract_id, investors) =
+        settled_escrow(&env, &[(1_000, 0), (2_000, 0), (3_000, 0)]);
+
+    let stranger = Address::generate(&env);
+
+    // Initially all false
+    let batch = SorobanVec::from_array(
+        &env,
+        [
+            investors[0].clone(),
+            investors[1].clone(),
+            investors[2].clone(),
+            stranger.clone(),
+        ],
+    );
+    let statuses = client.get_investor_claim_statuses(&batch);
+    assert_eq!(statuses.get(0).unwrap(), false);
+    assert_eq!(statuses.get(1).unwrap(), false);
+    assert_eq!(statuses.get(2).unwrap(), false);
+    assert_eq!(statuses.get(3).unwrap(), false);
+
+    // Investor 1 claims
+    client.claim_investor_payout(&investors[1]);
+
+    // Query in order: [investor 0, investor 1, investor 2, stranger]
+    let statuses = client.get_investor_claim_statuses(&batch);
+    assert_eq!(statuses.get(0).unwrap(), false);
+    assert_eq!(statuses.get(1).unwrap(), true);
+    assert_eq!(statuses.get(2).unwrap(), false);
+    assert_eq!(statuses.get(3).unwrap(), false);
+
+    // Query with reordered input: [investor 1, stranger, investor 0]
+    let reordered = SorobanVec::from_array(
+        &env,
+        [
+            investors[1].clone(),
+            stranger.clone(),
+            investors[0].clone(),
+        ],
+    );
+    let statuses_reordered = client.get_investor_claim_statuses(&reordered);
+    assert_eq!(statuses_reordered.get(0).unwrap(), true);
+    assert_eq!(statuses_reordered.get(1).unwrap(), false);
+    assert_eq!(statuses_reordered.get(2).unwrap(), false);
+}
+
+#[test]
+fn test_get_investor_claim_statuses_limit_enforced() {
+    let env = Env::default();
+    let (client, _token, _contract_id, _investors) =
+        settled_escrow(&env, &[(1_000, 0)]);
+
+    // 50 addresses (MAX_INVESTOR_READ_BATCH) succeeds
+    let mut batch_50 = SorobanVec::new(&env);
+    for _ in 0..crate::MAX_INVESTOR_READ_BATCH {
+        batch_50.push_back(Address::generate(&env));
+    }
+    let res = client.get_investor_claim_statuses(&batch_50);
+    assert_eq!(res.len(), crate::MAX_INVESTOR_READ_BATCH);
+
+    // 51 addresses exceeds MAX_INVESTOR_READ_BATCH and fails
+    let mut batch_51 = batch_50.clone();
+    batch_51.push_back(Address::generate(&env));
+    let err = client.try_get_investor_claim_statuses(&batch_51);
+    assert_contract_error(err, EscrowError::ClaimStatusReadBatchTooLarge);
+}
+

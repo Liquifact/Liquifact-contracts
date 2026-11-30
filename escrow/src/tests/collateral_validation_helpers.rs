@@ -6,7 +6,7 @@
 
 use crate::tests::{assert_contract_error, setup};
 use crate::{EscrowError, MAX_INVOICE_AMOUNT};
-use soroban_sdk::{symbol_short, testutils::Address as _, Address, Env, Symbol};
+use soroban_sdk::{symbol_short, testutils::{Address as _, Ledger as _}, Address, Env, Symbol};
 
 fn init_escrow(env: &Env, client: &crate::LiquifactEscrowClient, admin: &Address, sme: &Address) {
     let token = Address::generate(env);
@@ -508,19 +508,19 @@ fn test_collateral_commitment_error_codes_unchanged() {
     // Verify exact error code: 60 for CollateralAmountNotPositive
     let result = client.try_record_sme_collateral_commitment(&asset, &0i128);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), EscrowError::CollateralAmountNotPositive);
+    assert_contract_error(result, EscrowError::CollateralAmountNotPositive);
 
     // Verify exact error code: 61 for CollateralAssetEmpty
     let empty = Symbol::new(&env, "");
     let result = client.try_record_sme_collateral_commitment(&empty, &5_000i128);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), EscrowError::CollateralAssetEmpty);
+    assert_contract_error(result, EscrowError::CollateralAssetEmpty);
 
-    // Verify exact error code: 64 for CollateralLimitExceeded
+    // Verify exact error code: 65 for CollateralLimitExceeded
     client.set_collateral_limit(&1_000i128);
     let result = client.try_record_sme_collateral_commitment(&asset, &1_001i128);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), EscrowError::CollateralLimitExceeded);
+    assert_contract_error(result, EscrowError::CollateralLimitExceeded);
 }
 
 #[test]
@@ -529,15 +529,15 @@ fn test_collateral_limit_error_codes_unchanged() {
     let (client, admin, sme) = setup(&env);
     init_escrow(&env, &client, &admin, &sme);
 
-    // Verify exact error code: 63 for CollateralLimitNotPositive
+    // Verify exact error code: 66 for CollateralLimitNotPositive
     let result = client.try_set_collateral_limit(&0i128);
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), EscrowError::CollateralLimitNotPositive);
+    assert_contract_error(result, EscrowError::CollateralLimitNotPositive);
 
-    // Verify exact error code: 65 for CollateralLimitExceedsMax
+    // Verify exact error code: 67 for CollateralLimitExceedsMax
     let result = client.try_set_collateral_limit(&(MAX_INVOICE_AMOUNT + 1));
     assert!(result.is_err());
-    assert_eq!(result.unwrap_err(), EscrowError::CollateralLimitExceedsMax);
+    assert_contract_error(result, EscrowError::CollateralLimitExceedsMax);
 }
 
 // ============================================================================

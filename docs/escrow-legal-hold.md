@@ -107,6 +107,15 @@ delay check entirely and clears the hold in one step. The
 `LegalHoldClearRequestMissing` and `LegalHoldClearNotReady` errors are never
 emitted in that case.
 
+### Updating the clear delay: `set_legal_hold_clear_delay`
+
+Governance may tighten or relax the required clear delay after initialization:
+- **Signature:** `pub fn set_legal_hold_clear_delay(env: Env, new_delay: u64) -> u64`
+- **Authorization:** `InvoiceEscrow::admin`.
+- **State mutation:** Writes `DataKey::LegalHoldClearDelay = new_delay`.
+- **Event emitted:** `LegalHoldClearDelayUpdated { name: symbol_short!("lh_del"), invoice_id, old_delay, new_delay }`.
+- **Pending request guard:** Rejected with `LegalHoldClearPending` (code 153) if a clear request is currently pending (`LegalHoldClearableAt` is present). This prevents shortening the timelock during an active cooling-off countdown.
+
 ---
 
 ## Governance expectations

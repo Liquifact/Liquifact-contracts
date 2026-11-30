@@ -1,4 +1,4 @@
-﻿#![allow(
+#![allow(
     unused_imports,
     unused_variables,
     dead_code,
@@ -78,6 +78,7 @@ mod cap_validation;
 mod collateral_lock;
 mod collateral_state_view;
 mod collateral_version_view;
+mod collateral_validation_helpers;
 #[rustfmt::skip]
 mod coverage;
 mod envelope_bounds;
