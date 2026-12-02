@@ -3909,3 +3909,63 @@ fn test_partial_settle_pause_gates() {
     assert_eq!(escrow.status, 1u32);
 }
 
+// ── calculate_principal_plus_yield helper tests ─────────────────────────────
+
+#[test]
+fn test_calculate_principal_plus_yield_standard_example() {
+    // 10,000 at 800 bps (8%) = 10,800
+    let payout = crate::calculate_principal_plus_yield(10_000i128, 800i64);
+    assert_eq!(payout, 10_800i128);
+}
+
+#[test]
+fn test_calculate_principal_plus_yield_zero_principal() {
+    let payout = crate::calculate_principal_plus_yield(0i128, 800i64);
+    assert_eq!(payout, 0i128);
+}
+
+#[test]
+fn test_calculate_principal_plus_yield_zero_bps() {
+    let payout = crate::calculate_principal_plus_yield(10_000i128, 0i64);
+    assert_eq!(payout, 10_000i128);
+}
+
+#[test]
+fn test_calculate_principal_plus_yield_max_bps() {
+    // 10,000 at 10,000 bps (100%) = 20,000
+    let payout = crate::calculate_principal_plus_yield(10_000i128, 10_000i64);
+    assert_eq!(payout, 20_000i128);
+}
+
+#[test]
+fn test_calculate_principal_plus_yield_floor_rounding() {
+    // 10_001 * 800 / 10_000 = 800.08 -> floor 800. Payout = 10_801
+    let payout = crate::calculate_principal_plus_yield(10_001i128, 800i64);
+    assert_eq!(payout, 10_801i128);
+}
+
+#[test]
+#[should_panic(expected = "principal must be non-negative")]
+fn test_calculate_principal_plus_yield_rejects_negative_principal() {
+    crate::calculate_principal_plus_yield(-1i128, 800i64);
+}
+
+#[test]
+#[should_panic(expected = "yield_bps must be between 0 and 10000")]
+fn test_calculate_principal_plus_yield_rejects_negative_bps() {
+    crate::calculate_principal_plus_yield(10_000i128, -1i64);
+}
+
+#[test]
+#[should_panic(expected = "yield_bps must be between 0 and 10000")]
+fn test_calculate_principal_plus_yield_rejects_bps_above_max() {
+    crate::calculate_principal_plus_yield(10_000i128, 10_001i64);
+}
+
+#[test]
+#[should_panic(expected = "overflow in coupon calculation")]
+fn test_calculate_principal_plus_yield_panics_on_overflow() {
+    crate::calculate_principal_plus_yield(i128::MAX, 10_000i64);
+}
+
+

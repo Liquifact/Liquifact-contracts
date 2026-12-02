@@ -8,7 +8,7 @@ For a complete list of all escrow error codes, see [`docs/escrow-error-messages.
 
 ## Stability and Category Mapping
 
-Collateral-specific errors are grouped under the **SME Collateral** range (codes `60–62`) and the general **Funding deadline / balance / state** range (code `169`).
+Collateral-specific errors are grouped under the **SME Collateral** range (codes `60–67`) and the general **Funding deadline / balance / state** range (code `169`).
 
 All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/lib.rs) inside the `EscrowError` enum. They are stable, append-only, and represented as `u32` values.
 
@@ -28,7 +28,7 @@ All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/l
 
 ### 2. `CollateralAmountNotPositive` (Code `60`)
 * **Variant:** `EscrowError::CollateralAmountNotPositive`
-* **Entrypoint:** `record_sme_collateral_commitment`
+* **Entrypoint:** `record_sme_collateral_commitment`, `batch_record_collateral`
 * **Trigger Condition:** The `amount` parameter passed to the function is less than or equal to zero (`amount <= 0`).
 * **How to Avoid:** Provide a strictly positive metadata amount (e.g. `amount > 0`).
 
@@ -36,7 +36,7 @@ All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/l
 
 ### 3. `CollateralAssetEmpty` (Code `61`)
 * **Variant:** `EscrowError::CollateralAssetEmpty`
-* **Entrypoint:** `record_sme_collateral_commitment`
+* **Entrypoint:** `record_sme_collateral_commitment`, `batch_record_collateral`
 * **Trigger Condition:** The `asset` Symbol parameter passed to the function is empty (i.e. `Symbol::new(&env, "")`).
 * **How to Avoid:** Provide a non-empty symbol representing the asset identifier (e.g. `USDC`).
 
@@ -44,13 +44,37 @@ All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/l
 
 ### 4. `CollateralTimestampBackwards` (Code `62`)
 * **Variant:** `EscrowError::CollateralTimestampBackwards`
-* **Entrypoint:** `record_sme_collateral_commitment`
+* **Entrypoint:** `record_sme_collateral_commitment`, `batch_record_collateral`
 * **Trigger Condition:** A prior commitment pledge exists in storage, and the current ledger timestamp (`env.ledger().timestamp()`) is strictly less than the stored commitment's `recorded_at` timestamp.
 * **How to Avoid:** When updating/replacing an existing collateral commitment, ensure that the transaction is submitted with a monotonic ledger time that is greater than or equal to the timestamp of the prior commitment.
 
 ---
 
-### 5. `NoCollateralToClear` (Code `169`)
+### 5. `CollateralLimitExceeded` (Code `65`)
+* **Variant:** `EscrowError::CollateralLimitExceeded`
+* **Entrypoint:** `record_sme_collateral_commitment`, `batch_record_collateral`
+* **Trigger Condition:** The collateral `amount` exceeds the configured collateral ceiling (`amount > get_collateral_limit()`).
+* **How to Avoid:** Ensure the committed amount does not exceed the collateral ceiling configured by admin via `set_collateral_limit`.
+
+---
+
+### 6. `CollateralLimitNotPositive` (Code `66`)
+* **Variant:** `EscrowError::CollateralLimitNotPositive`
+* **Entrypoint:** `set_collateral_limit`
+* **Trigger Condition:** Admin attempts to set a non-positive collateral limit (`limit <= 0`).
+* **How to Avoid:** Provide a strictly positive limit (`limit > 0`).
+
+---
+
+### 7. `CollateralLimitExceedsMax` (Code `67`)
+* **Variant:** `EscrowError::CollateralLimitExceedsMax`
+* **Entrypoint:** `set_collateral_limit`
+* **Trigger Condition:** Admin attempts to set a limit exceeding `MAX_INVOICE_AMOUNT`.
+* **How to Avoid:** Provide a limit less than or equal to `MAX_INVOICE_AMOUNT`.
+
+---
+
+### 8. `NoCollateralToClear` (Code `169`)
 * **Variant:** `EscrowError::NoCollateralToClear`
 * **Entrypoint:** `clear_sme_collateral_commitment`
 * **Trigger Condition:** The function attempts to clear the SME collateral commitment but no commitment pledge (`DataKey::SmeCollateralPledge`) is currently stored in the contract instance.

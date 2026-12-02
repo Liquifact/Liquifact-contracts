@@ -50,6 +50,7 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_investor_yield_bps](#get_investor_yield_bpsinvestor-address--i64)
 - [get_investor_claim_not_before](#get_investor_claim_not_beforeinvestor-address--u64)
 - [is_investor_claimed](#is_investor_claimedinvestor-address--bool)
+- [get_investor_claim_statuses](#get_investor_claim_statusesinvestors-vecaddress--vecbool)
 - [is_investor_refunded](#is_investor_refundedinvestor-address--bool)
 - [compute_investor_payout](#compute_investor_payoutinvestor-address--i128)
 - [get_claimable_payout](#get_claimable_payoutinvestor-address--i128)
@@ -726,6 +727,18 @@ Returns `true` when the investor has exercised `claim_investor_payout` after set
 **Storage type:** Persistent
 
 **Notes:** written once and never unset. A second `claim_investor_payout` call is a no-op (idempotent) rather than an error.
+
+---
+
+### `get_investor_claim_statuses(investors: Vec<Address>) → Vec<bool>`
+
+**Storage key:** `DataKey::InvestorClaimed(investor)` (persistent, one read per input)  
+**Signature:** `pub fn get_investor_claim_statuses(env: Env, investors: Vec<Address>) -> Vec<bool>`
+
+Returns one boolean per supplied address, preserving input order. Returns `true` if the investor has claimed payout after settlement; returns `false` if unclaimed or unknown.
+
+**Requires initialization:** No  
+**Limit:** Bounded by `MAX_INVESTOR_READ_BATCH` (50). Panics with [`EscrowError::ClaimStatusReadBatchTooLarge`] (code 207) if `investors.len() > 50`.
 
 ---
 

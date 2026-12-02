@@ -606,6 +606,13 @@ pub enum EscrowError {
     CollateralBatchEmpty = 63,
     /// [`LiquifactEscrow::record_sme_collateral_commitment_batch`] exceeded [`MAX_COLLATERAL_BATCH`].
     CollateralBatchTooLarge = 64,
+    /// [`LiquifactEscrow::record_sme_collateral_commitment`] or [`LiquifactEscrow::batch_record_collateral`]
+    /// exceeded the configured collateral limit.
+    CollateralLimitExceeded = 65,
+    /// [`LiquifactEscrow::set_collateral_limit`] received a non-positive limit.
+    CollateralLimitNotPositive = 66,
+    /// [`LiquifactEscrow::set_collateral_limit`] received a limit exceeding [`MAX_INVOICE_AMOUNT`].
+    CollateralLimitExceedsMax = 67,
 
     /// [`LiquifactEscrow::set_investors_allowlisted`] received an empty batch.
     InvestorBatchEmpty = 70,
@@ -622,6 +629,8 @@ pub enum EscrowError {
     FundingBatchDuplicateInvestor = 84,
     /// [`LiquifactEscrow::get_contributions`] exceeded [`MAX_INVESTOR_READ_BATCH`].
     ContributionReadBatchTooLarge = 203,
+    /// [`LiquifactEscrow::get_investor_claim_statuses`] exceeded [`MAX_INVESTOR_READ_BATCH`].
+    ClaimStatusReadBatchTooLarge = 207,
     /// [`LiquifactEscrow::update_funding_target`] received a non-positive target.
     TargetNotPositive = 72,
     /// [`LiquifactEscrow::update_funding_target`] called while escrow is not open.
@@ -736,6 +745,8 @@ pub enum EscrowError {
     LegalHoldClearNotReady = 151,
     /// Computing the legal-hold clear ready-at timestamp would overflow.
     LegalHoldClearDelayOverflow = 152,
+    /// [`LiquifactEscrow::set_legal_hold_clear_delay`] was called while a clear request is pending.
+    LegalHoldClearPending = 153,
     /// Funding deadline has passed, new deposits are rejected.
     FundingDeadlinePassed = 164,
 
@@ -1365,6 +1376,29 @@ pub(crate) fn is_pre_settlement_status(status: u32) -> bool {
     matches!(status, 0 | 1)
 }
 
+/// Deterministic principal plus yield calculation helper documented in README.md.
+///
+/// # Formula
+/// `payout = principal + (principal * yield_bps) / 10_000`
+///
+/// # Validation
+/// - `principal >= 0`
+/// - `0 <= yield_bps <= 10_000`
+///
+/// # Arithmetic
+/// Uses checked arithmetic with integer floor division by 10_000. Panics on overflow.
+pub fn calculate_principal_plus_yield(principal: i128, yield_bps: i64) -> i128 {
+    assert!(principal >= 0, "principal must be non-negative");
+    assert!((0..=10_000).contains(&yield_bps), "yield_bps must be between 0 and 10000");
+    let coupon = principal
+        .checked_mul(yield_bps as i128)
+        .and_then(|product| product.checked_div(10_000))
+        .expect("overflow in coupon calculation");
+    principal
+        .checked_add(coupon)
+        .expect("overflow in principal plus yield calculation")
+}
+
 /// `true` when `maturity == 0` (no maturity lock — vacuously reached) or the current
 /// ledger timestamp is `>= maturity` (inclusive boundary). Mirrors the settlement
 /// maturity gate used by [`LiquifactEscrow::settle`] and
@@ -1459,6 +1493,9 @@ pub enum DataKey {
     /// Optional SME collateral commitment metadata (record-only — not an on-chain asset lock).
     /// Absent when no commitment has been recorded. Replaceable by the SME.
     SmeCollateralPledge,
+    /// Configured maximum collateral commitment limit.
+    /// Defaults to [`MAX_INVOICE_AMOUNT`]. Set by admin via [`LiquifactEscrow::set_collateral_limit`].
+    CollateralLimit,
     /// Set to `true` when an investor has exercised a claim after settlement.
     /// **Persistent** storage. Absent ⇒ `false`. Written once; a second claim returns without re-emitting.
     InvestorClaimed(Address),
@@ -1855,6 +1892,14 @@ pub struct SmeCollateralCommitment {
     pub asset: Symbol,
     pub amount: i128,
     pub recorded_at: u64,
+}
+
+/// Collateral subsystem configuration snapshot returned by [`LiquifactEscrow::get_collateral_config`].
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollateralConfig {
+    pub collateral_limit: i128,
+    pub sme_commitment: CollateralCommitmentSnapshot,
 }
 
 /// One step in an optional tier ladder: investors who commit to at least `min_lock_secs` (on first
@@ -2637,10 +2682,8 @@ pub struct LegalHoldClearRequested {
     pub clearable_at: u64,
 }
 
-#[allow(dead_code)]
 #[contractevent]
-/// NOTE: Defined but never emitted — no `update_legal_hold_clear_delay` setter
-/// exists yet.  Marked as dead code; remove or wire up when the feature is added.
+/// Emitted when [`LiquifactEscrow::set_legal_hold_clear_delay`] updates the timelock delay.
 pub struct LegalHoldClearDelayUpdated {
     #[topic]
     pub name: Symbol,
@@ -4468,6 +4511,45 @@ impl LiquifactEscrow {
             .unwrap_or(0)
     }
 
+    /// Update the legal-hold clear delay after init. Rejects the update while a clear
+    /// request is pending ([`DataKey::LegalHoldClearableAt`] set) so an admin cannot
+    /// shorten the timelock to bypass an active waiting period.
+    ///
+    /// # Authorization
+    /// [`InvoiceEscrow::admin`].
+    ///
+    /// # Errors
+    ///
+    /// | Condition | Typed error |
+    /// |-----------|-------------|
+    /// | `LegalHoldClearableAt` is set (clear request pending) | [`EscrowError::LegalHoldClearPending`] |
+    pub fn set_legal_hold_clear_delay(env: Env, new_delay: u64) -> u64 {
+        let escrow = Self::load_escrow_require_admin(&env);
+
+        ensure(
+            &env,
+            !env.storage()
+                .instance()
+                .has(&DataKey::LegalHoldClearableAt),
+            EscrowError::LegalHoldClearPending,
+        );
+
+        let old_delay = Self::get_legal_hold_clear_delay(env.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::LegalHoldClearDelay, &new_delay);
+
+        LegalHoldClearDelayUpdated {
+            name: symbol_short!("lh_del"),
+            invoice_id: escrow.invoice_id.clone(),
+            old_delay,
+            new_delay,
+        }
+        .publish(&env);
+
+        new_delay
+    }
+
     /// Reserved minimum ledger timestamp at which a pending legal-hold clear may be applied.
     /// `None` means no request has been recorded.
     pub fn get_legal_hold_clearable_at(env: Env) -> Option<u64> {
@@ -5057,6 +5139,30 @@ impl LiquifactEscrow {
         for i in 0..len {
             let investor = investors.get(i).unwrap();
             result.push_back(Self::get_persistent_investor_contribution(&env, investor));
+        }
+        result
+    }
+
+    /// Public API: claim status for `investors` in the same order as the input.
+    ///
+    /// This bounded read batches the same persistent-storage lookup used by
+    /// [`LiquifactEscrow::is_investor_claimed`]. Unclaimed or unknown addresses return `false`.
+    ///
+    /// # Errors
+    /// Panics with [`EscrowError::ClaimStatusReadBatchTooLarge`] when `investors.len()`
+    /// exceeds [`MAX_INVESTOR_READ_BATCH`].
+    pub fn get_investor_claim_statuses(env: Env, investors: Vec<Address>) -> Vec<bool> {
+        let len = investors.len();
+        ensure(
+            &env,
+            len <= MAX_INVESTOR_READ_BATCH,
+            EscrowError::ClaimStatusReadBatchTooLarge,
+        );
+
+        let mut result = Vec::new(&env);
+        for i in 0..len {
+            let investor = investors.get(i).unwrap();
+            result.push_back(Self::get_persistent_investor_claimed(&env, investor));
         }
         result
     }
@@ -5769,17 +5875,98 @@ impl LiquifactEscrow {
     /// - [`EscrowError::CollateralDecreaseAfterFunding`] if the amount is less than the
     ///   existing pledge amount after funding.
     /// - Standard uninitialized check via `load_escrow_require_sme`.
+    fn validate_collateral_limit(env: &Env, limit: i128) {
+        ensure(env, limit > 0, EscrowError::CollateralLimitNotPositive);
+        ensure(env, limit <= MAX_INVOICE_AMOUNT, EscrowError::CollateralLimitExceedsMax);
+    }
+
+    fn validate_collateral_commitment(env: &Env, asset: &Symbol, amount: i128) {
+        ensure(env, amount > 0, EscrowError::CollateralAmountNotPositive);
+        ensure(
+            env,
+            asset != &Symbol::new(env, ""),
+            EscrowError::CollateralAssetEmpty,
+        );
+        let limit = Self::get_collateral_limit(env.clone());
+        ensure(env, amount <= limit, EscrowError::CollateralLimitExceeded);
+    }
+
+    /// Admin entrypoint to set the collateral commitment limit.
+    pub fn set_collateral_limit(env: Env, limit: i128) {
+        Self::load_escrow_require_admin(&env);
+        Self::validate_collateral_limit(&env, limit);
+        env.storage().instance().set(&DataKey::CollateralLimit, &limit);
+    }
+
+    /// Read the configured collateral commitment limit (defaults to MAX_INVOICE_AMOUNT).
+    pub fn get_collateral_limit(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::CollateralLimit)
+            .unwrap_or(MAX_INVOICE_AMOUNT)
+    }
+
+    /// Read-only snapshot of collateral configuration and current SME commitment.
+    pub fn get_collateral_config(env: Env) -> CollateralConfig {
+        let collateral_limit = Self::get_collateral_limit(env.clone());
+        let commitment: Option<SmeCollateralCommitment> =
+            env.storage().instance().get(&DataKey::SmeCollateralPledge);
+        let sme_commitment = match commitment {
+            Some(c) => CollateralCommitmentSnapshot::Some(c),
+            None => CollateralCommitmentSnapshot::None,
+        };
+        CollateralConfig {
+            collateral_limit,
+            sme_commitment,
+        }
+    }
+
+    /// Record or replace the optional SME collateral commitment metadata.
+    ///
+    /// **Metadata-only:** this writes [`DataKey::SmeCollateralPledge`] and emits
+    /// [`CollateralRecordedEvt`]. It does not transfer tokens, reserve balances, verify custody,
+    /// create an on-chain encumbrance, or block any contract flows (such as settlement, withdrawals,
+    /// investor claims, or treasury dust sweeps). Off-chain risk reviews must independently verify
+    /// custody, liens, and control.
+    ///
+    /// # Post-funding restriction
+    /// - Once `funded_amount > 0` (investors have funded the invoice), the commitment is locked to
+    ///   the existing `asset`. Replacing the commitment with a different asset fails with
+    ///   [`EscrowError::CollateralAssetChangeAfterFunding`].
+    /// - Once `funded_amount > 0`, the committed `amount` may only stay the same or increase.
+    ///   Attempting to decrease the amount fails with [`EscrowError::CollateralDecreaseAfterFunding`].
+    ///
+    /// # Compliance hold
+    /// A compliance hold ([`DataKey::LegalHold`]) blocks recording or replacing collateral commitments
+    /// with [`EscrowError::LegalHoldBlocksCollateralChange`].
+    ///
+    /// # Invariants
+    /// - **Positive Amount:** `amount > 0`.
+    /// - **Non-Empty Asset:** `asset != Symbol::new(&env, "")`.
+    /// - **Collateral Limit:** `amount <= get_collateral_limit()`.
+    /// - **Monotonic Timestamp:** When replacing an existing commitment, the current ledger timestamp must not
+    ///   be earlier than the prior `recorded_at` value (`now >= prior.recorded_at`).
+    /// - **Post-funding lock:** Once `funded_amount > 0`, the asset must match the existing
+    ///   pledge's asset and the amount must be ≥ the existing amount. A legal hold blocks
+    ///   the call entirely.
+    ///
+    /// # Errors
+    /// - [`EscrowError::CollateralAmountNotPositive`] if `amount <= 0`.
+    /// - [`EscrowError::CollateralAssetEmpty`] if `asset` is empty.
+    /// - [`EscrowError::CollateralLimitExceeded`] if `amount > limit`.
+    /// - [`EscrowError::CollateralTimestampBackwards`] if the replacement timestamp is in the past.
+    /// - [`EscrowError::LegalHoldBlocksCollateralChange`] if a legal hold is active.
+    /// - [`EscrowError::CollateralAssetChangeAfterFunding`] if the asset differs from the
+    ///   existing pledge after funding.
+    /// - [`EscrowError::CollateralDecreaseAfterFunding`] if the amount is less than the
+    ///   existing pledge amount after funding.
+    /// - Standard uninitialized check via `load_escrow_require_sme`.
     pub fn record_sme_collateral_commitment(
         env: Env,
         asset: Symbol,
         amount: i128,
     ) -> SmeCollateralCommitment {
-        ensure(&env, amount > 0, EscrowError::CollateralAmountNotPositive);
-        ensure(
-            &env,
-            asset != Symbol::new(&env, ""),
-            EscrowError::CollateralAssetEmpty,
-        );
+        Self::validate_collateral_commitment(&env, &asset, amount);
 
         // env.clone(): env is used again after this call for storage read/write, timestamp, and publish.
         let escrow = Self::load_escrow_require_sme(&env);
@@ -5875,16 +6062,11 @@ impl LiquifactEscrow {
 
         // ── Pre-validation (all-or-nothing) ─────────────────────────────────
         // Validate every item's per-item invariants before any storage write.
-        // A single invalid item (zero/negative amount, empty asset) rejects the
-        // entire batch atomically.
+        // A single invalid item (zero/negative amount, empty asset, exceeding limit)
+        // rejects the entire batch atomically.
         for i in 0..n {
             let (asset, amount) = items.get(i).unwrap();
-            ensure(&env, amount > 0, EscrowError::CollateralAmountNotPositive);
-            ensure(
-                &env,
-                asset != Symbol::new(&env, ""),
-                EscrowError::CollateralAssetEmpty,
-            );
+            Self::validate_collateral_commitment(&env, &asset, amount);
         }
 
         // Reject batches whose entries name different assets.
@@ -9592,16 +9774,8 @@ impl LiquifactEscrow {
             Self::get_persistent_investor_effective_yield(&env, investor.clone())
                 .unwrap_or(escrow.yield_bps);
 
-        // coupon = total_principal × effective_yield_bps / 10_000  (floor)
-        let coupon = total_principal
-            .checked_mul(effective_yield_bps as i128)
-            .unwrap_or_else(|| fail(&env, EscrowError::ComputePayoutArithmeticOverflow))
-            .checked_div(10_000)
-            .unwrap_or_else(|| fail(&env, EscrowError::ComputePayoutArithmeticOverflow));
-
-        let settle_pool = total_principal
-            .checked_add(coupon)
-            .unwrap_or_else(|| fail(&env, EscrowError::ComputePayoutArithmeticOverflow));
+        // settle_pool = total_principal + total_principal × effective_yield_bps / 10_000 (floor)
+        let settle_pool = calculate_principal_plus_yield(total_principal, effective_yield_bps);
 
         // gross_payout = contribution × settle_pool / total_principal  (floor)
         contribution
@@ -9679,18 +9853,15 @@ impl LiquifactEscrow {
     fn aggregate_settle_pool(env: &Env, total_principal: i128) -> i128 {
         let escrow: InvoiceEscrow = env.storage().instance().get(&DataKey::Escrow)
             .unwrap_or_else(|| fail(env, EscrowError::EscrowNotInitialized));
-        let coupon = if let Some(weighted) = env.storage().instance()
+        if let Some(weighted) = env.storage().instance()
             .get::<DataKey, i128>(&DataKey::YieldWeightedPrincipal) {
-            weighted.checked_div(10_000)
-                .unwrap_or_else(|| fail(env, EscrowError::YieldWeightOverflow))
+            let coupon = weighted.checked_div(10_000)
+                .unwrap_or_else(|| fail(env, EscrowError::YieldWeightOverflow));
+            total_principal.checked_add(coupon)
+                .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
         } else {
-            total_principal.checked_mul(escrow.yield_bps as i128)
-                .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
-                .checked_div(10_000)
-                .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
-        };
-        total_principal.checked_add(coupon)
-            .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
+            calculate_principal_plus_yield(total_principal, escrow.yield_bps)
+        }
     }
 
     pub fn get_settlement_pool(env: Env) -> i128 {

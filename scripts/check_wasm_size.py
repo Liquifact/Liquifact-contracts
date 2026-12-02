@@ -17,6 +17,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import utils.transport
+import utils.session
 DEFAULT_MAX_BYTES = 131072  # 128 KiB Soroban contract size limit
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WASM_PATH = (

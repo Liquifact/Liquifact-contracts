@@ -14,7 +14,7 @@ fn setup_hold_client(env: &Env) -> (LiquifactEscrowClient<'_>, Address) {
     let (token, treasury) = free_addresses(env);
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(env, "LH-SM"),
+        &soroban_sdk::String::from_str(env, "LH_SM"),
         &sme,
         &100_000_000i128,
         &800i64,
@@ -45,7 +45,7 @@ fn setup_hold_client_with_delay(
     let (token, treasury) = free_addresses(env);
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(env, "LH-DELAY"),
+        &soroban_sdk::String::from_str(env, "LH_DELAY"),
         &sme,
         &100_000_000i128,
         &800i64,
@@ -331,4 +331,67 @@ fn both_activate_and_clear_use_legalhld_topic() {
             .count(),
         1
     );
+}
+
+// ── set_legal_hold_clear_delay ───────────────────────────────────────────────
+
+#[test]
+fn test_set_legal_hold_clear_delay_success_and_event() {
+    let env = Env::default();
+    let (client, _admin) = setup_hold_client(&env);
+
+    assert_eq!(client.get_legal_hold_clear_delay(), 0);
+
+    let invoice_id = client.get_escrow().invoice_id;
+    let new_delay = client.set_legal_hold_clear_delay(&3600);
+    assert_eq!(new_delay, 3600);
+
+    // Assert LegalHoldClearDelayUpdated event emitted immediately after setter
+    let expected = crate::LegalHoldClearDelayUpdated {
+        name: symbol_short!("lh_del"),
+        invoice_id: invoice_id.clone(),
+        old_delay: 0,
+        new_delay: 3600,
+    }
+    .to_xdr(&env, &client.address);
+
+    assert!(
+        last_events(&env).contains(&expected),
+        "set_legal_hold_clear_delay must emit LegalHoldClearDelayUpdated"
+    );
+    assert_eq!(client.get_legal_hold_clear_delay(), 3600);
+
+    // Update again to ensure old_delay advances
+    let new_delay2 = client.set_legal_hold_clear_delay(&7200);
+    assert_eq!(new_delay2, 7200);
+
+    let expected2 = crate::LegalHoldClearDelayUpdated {
+        name: symbol_short!("lh_del"),
+        invoice_id,
+        old_delay: 3600,
+        new_delay: 7200,
+    }
+    .to_xdr(&env, &client.address);
+
+    assert!(
+        last_events(&env).contains(&expected2),
+        "second set_legal_hold_clear_delay must emit LegalHoldClearDelayUpdated with updated old_delay"
+    );
+    assert_eq!(client.get_legal_hold_clear_delay(), 7200);
+}
+
+#[test]
+fn test_set_legal_hold_clear_delay_rejected_while_clear_pending() {
+    let env = Env::default();
+    let (client, _admin) = setup_hold_client_with_delay(&env, 1000);
+
+    client.set_legal_hold(&true);
+    client.request_clear_legal_hold();
+
+    // While clear request is pending, changing the delay must be rejected
+    let result = client.try_set_legal_hold_clear_delay(&2000);
+    assert_contract_error(result, EscrowError::LegalHoldClearPending);
+
+    // Delay remains unchanged
+    assert_eq!(client.get_legal_hold_clear_delay(), 1000);
 }

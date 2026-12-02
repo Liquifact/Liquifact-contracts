@@ -150,6 +150,9 @@ Codes raised by the SME collateral commitment entrypoints.
 | `CollateralTimestampBackwards` | 62 | A collateral record's timestamp is earlier than the stored record's. |
 | `CollateralBatchEmpty` | 63 | `batch_record_collateral` received an empty items vector. |
 | `CollateralBatchTooLarge` | 64 | `batch_record_collateral` exceeded `MAX_COLLATERAL_BATCH` (50). |
+| `CollateralLimitExceeded` | 65 | `record_sme_collateral_commitment` or `batch_record_collateral` exceeded the configured collateral limit. |
+| `CollateralLimitNotPositive` | 66 | `set_collateral_limit` received a non-positive limit. |
+| `CollateralLimitExceedsMax` | 67 | `set_collateral_limit` received a limit exceeding `MAX_INVOICE_AMOUNT`. |
 | `NoCollateralToClear` | 169 | `clear_sme_collateral_commitment` called when no commitment is recorded. |
 | `CollateralLockedAfterFunding` | 303 | `clear_sme_collateral_commitment` blocked: the escrow has investor principal and is not in a terminal state. |
 | `LegalHoldBlocksCollateralChange` | 304 | A legal hold is active when recording or clearing the collateral commitment. |
@@ -190,6 +193,7 @@ Codes raised by `fund`, `fund_with_commitment`, `fund_with_reference`, `fund_bat
 | `CommitmentLockExceedsMaturity` | 111 | `now + committed_lock_secs` would fall after the escrow maturity. |
 | `FundingDeadlinePassed` | 164 | The funding deadline has passed: `fund` after the deadline, `init` with a deadline not in the future, or `extend_funding_deadline` after the current deadline. |
 | `ContributionReadBatchTooLarge` | 203 | `get_contributions` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
+| `ClaimStatusReadBatchTooLarge` | 207 | `get_investor_claim_statuses` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
 | `PausedBlocksFunding` | 210 | The operational pause (funding scope) is active when funding or calling `partial_settle`. |
 | `FundedAmountExceedsSafeEnvelope` | 268 | The resulting `funded_amount` would exceed `MAX_INVOICE_AMOUNT`. |
 | `YieldWeightOverflow` | 283 | Checked arithmetic on the yield-weighted principal overflowed or went negative (`fund`, `unfund`, settlement pool aggregation). |
@@ -322,6 +326,7 @@ Codes raised by `unfund`.
 | `LegalHoldClearRequestMissing` | 150 | A legal-hold clear (`set_legal_hold(false)` with a delay, `clear_legal_hold_after_delay`, or `cancel_clear_legal_hold`) was attempted without a prior clear request. |
 | `LegalHoldClearNotReady` | 151 | The two-phase legal-hold clear delay has not elapsed yet. |
 | `LegalHoldClearDelayOverflow` | 152 | `request_clear_legal_hold` overflowed computing the clear ready-at timestamp. |
+| `LegalHoldClearPending` | 153 | `set_legal_hold_clear_delay` called while a legal-hold clear request is pending. |
 | `LegalHoldNotActive` | 299 | `request_clear_legal_hold` or `clear_legal_hold_after_delay` called with no active legal hold. |
 | `LegalHoldAlreadyActive` | 300 | `set_legal_hold(true)` called while a legal hold is already active. |
 
