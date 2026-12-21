@@ -3295,6 +3295,9 @@ impl LiquifactEscrow {
             .instance()
             .get(&FeeScheduleStorageKey::Pending);
         let cancelled = pending.unwrap_or_else(|| fail(&env, EscrowError::FeeScheduleNotPending));
+        if cancelled.activation_ledger <= env.ledger().sequence() {
+            fail(&env, EscrowError::FeeScheduleNotPending);
+        }
         env.storage()
             .instance()
             .remove(&FeeScheduleStorageKey::Pending);
