@@ -93,10 +93,7 @@ mod fee_split_proptest;
 mod funding;
 mod funding_events;
 mod init;
-// `integration` (integration.rs) is disabled: it was written against a contract
-// API (close-escrow, admin-transfer, collateral events) and an older SDK event
-// model that no longer exist, and is superseded by the active modules below.
-// mod integration;
+mod integration;
 mod fees_setter_tests;
 mod funding_deadline_cap_tests;
 mod funding_deadline_tests;
