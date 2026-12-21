@@ -47,6 +47,7 @@ re-implementing storage reads to guarantee identical semantics.
 **Per-Investor State:**
 - [get_contribution](#get_contributioninvestor-address--i128)
 - [get_unique_funder_count](#get_unique_funder_count--u32)
+- [get_effective_yield_bps](#get_effective_yield_bpsinvestor-address--i64)
 - [get_investor_yield_bps](#get_investor_yield_bpsinvestor-address--i64)
 - [get_investor_claim_not_before](#get_investor_claim_not_beforeinvestor-address--u64)
 - [is_investor_claimed](#is_investor_claimedinvestor-address--bool)
