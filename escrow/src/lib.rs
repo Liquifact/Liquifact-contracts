@@ -2984,8 +2984,9 @@ pub struct InvestorPosition {
     /// Whether this investor's principal has been refunded in a cancelled escrow.
     pub refunded: bool,
     /// Claimable payout at query time (identical to `get_claimable_payout`).
-    /// `0` when the escrow is not yet settled, a legal hold is active, the investor
-    /// has already claimed, or the claim gate has not opened.
+    /// `0` when the escrow is not yet settled, an operational claims pause is
+    /// active, a legal hold is active, the investor is frozen, the investor has
+    /// already claimed, or the claim gate (`claim_not_before`) has not opened.
     pub claimable_payout: i128,
 }
 
@@ -7174,6 +7175,35 @@ impl LiquifactEscrow {
             .unwrap_or((false, 0u32))
     }
 
+    /// Public API: freeze statuses `(frozen, reason_code)` for `investors` in input order.
+    ///
+    /// Bounded by [`MAX_INVESTOR_READ_BATCH`]. Pure view: no auth required and no state
+    /// mutations; absent [`DataKey::InvestorFrozen`] entries return `(false, 0)`.
+    ///
+    /// # Errors
+    /// Panics with [`EscrowError::ContributionReadBatchTooLarge`] when `investors.len()`
+    /// exceeds [`MAX_INVESTOR_READ_BATCH`].
+    pub fn get_investor_freezes(env: Env, investors: Vec<Address>) -> Vec<(bool, u32)> {
+        let len = investors.len();
+        ensure(
+            &env,
+            len <= MAX_INVESTOR_READ_BATCH,
+            EscrowError::ContributionReadBatchTooLarge,
+        );
+
+        let mut result = Vec::new(&env);
+        for i in 0..len {
+            let investor = investors.get(i).unwrap();
+            let entry: (bool, u32) = env
+                .storage()
+                .persistent()
+                .get(&DataKey::InvestorFrozen(investor))
+                .unwrap_or((false, 0u32));
+            result.push_back(entry);
+        }
+        result
+    }
+
     /// Returns a paginated list of allowlisted investor addresses.
     ///
     /// Pages over persistent slot storage for efficient enumeration.
@@ -9380,10 +9410,13 @@ impl LiquifactEscrow {
     /// # Returns
     ///
     /// - `0` when escrow is not yet settled (status != 2)
+    /// - `0` when an operational pause covering investor claims is active
     /// - `0` when a legal hold blocks investor claims
+    /// - `0` when the investor is frozen (`DataKey::InvestorFrozen`)
     /// - `0` when the investor has already claimed their payout
     /// - `0` when the current ledger timestamp is before the investor's claim-not-before time
-    /// - Otherwise, the gross payout from [`LiquifactEscrow::compute_investor_payout`]
+    /// - Otherwise, the net claimable payout after platform fee from
+    ///   [`LiquifactEscrow::calculate_claim_split`]
     ///
     /// # Authorization
     ///
@@ -9395,17 +9428,32 @@ impl LiquifactEscrow {
             return 0;
         }
 
-        // Check 2: Legal hold must not be active
+        // Check 2: Operational pause covering claims must not be active
+        if Self::paused_blocks(&env, PauseEntry::Claims) {
+            return 0;
+        }
+
+        // Check 3: Legal hold must not be active
         if Self::legal_hold_active(&env) {
             return 0;
         }
 
-        // Check 3: Investor must not have claimed yet
+        // Check 4: Investor must not be frozen
+        let (frozen, _reason): (bool, u32) = env
+            .storage()
+            .persistent()
+            .get(&DataKey::InvestorFrozen(investor.clone()))
+            .unwrap_or((false, 0u32));
+        if frozen {
+            return 0;
+        }
+
+        // Check 5: Investor must not have claimed yet
         if Self::get_persistent_investor_claimed(&env, investor.clone()) {
             return 0;
         }
 
-        // Check 4: Current time must be >= investor's claim-not-before
+        // Check 6: Current time must be >= investor's claim-not-before
         let not_before = Self::get_persistent_investor_claim_not_before(&env, investor.clone());
         let now = env.ledger().timestamp();
         if now < not_before {
