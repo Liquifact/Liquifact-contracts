@@ -15,6 +15,7 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_escrow](#get_escrow--invoiceescrow)
 - [get_version](#get_version--u32)
 - [get_escrow_summary](#get_escrow_summary--escrowsummary)
+- [get_beneficiary](#get_beneficiary--optionaddress)
 
 **Immutable Bindings:**
 - [get_funding_token](#get_funding_token--address)
@@ -36,10 +37,13 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_max_unique_investors_cap](#get_max_unique_investors_cap--optionu32)
 - [get_remaining_investor_slots](#get_remaining_investor_slots--optionu32)
 - [get_max_per_investor_cap](#get_max_per_investor_cap--optioni128)
+- [get_funding_progress_bps](#get_funding_progress_bps--u32)
+- [get_funding_deadline_extensions](#get_funding_deadline_extensions--u32-optionu64)
 
 **Maturity & Settlement:**
 - [has_maturity_lock](#has_maturity_lock--bool)
 - [get_funding_close_snapshot](#get_funding_close_snapshot--optionfundingclosesnapshot)
+- [get_maturity_max_horizon](#get_maturity_max_horizon--u64)
 
 **Tier Lookup:**
 - [preview_yield_tier](#preview_yield_tieramount-i128-lock-u64--yieldresolution)
@@ -56,6 +60,9 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_settlement_pool](#get_settlement_pool--i128)
 - [get_investor_position](#get_investor_positioninvestor-address--investorposition)
 - [get_investor_positions](#get_investor_positionsstart-u32-limit-u32--vecinvestorposition)
+- [get_investor_share_bps](#get_investor_share_bpsinvestor-address--u32)
+- [get_investor_freeze](#get_investor_freezeinvestor-address--bool-u32)
+- [get_reference_owner](#get_reference_ownerreference-bytesn32--optionaddress)
 
 **Attestations:**
 - [get_primary_attestation_hash](#get_primary_attestation_hash--optionbytesn32)
@@ -70,6 +77,10 @@ re-implementing storage reads to guarantee identical semantics.
 **Allowlist:**
 - [is_allowlist_active](#is_allowlist_active--bool)
 - [is_investor_allowlisted](#is_investor_allowlistedinvestor-address--bool)
+- [get_allowlisted_investors](#get_allowlisted_investorsstart-u32-limit-u32--vecaddress)
+- [get_allowlisted_investors_count](#get_allowlisted_investors_count--u32)
+- [get_investor_allowlist_expiry](#get_investor_allowlist_expiryinvestor-address--u64)
+- [is_investor_allowlist_valid](#is_investor_allowlist_validinvestor-address--bool)
 
 **Distributed Principal:**
 - [get_distributed_principal](#get_distributed_principal--i128)
@@ -132,6 +143,23 @@ Bundles multiple read-only values in a single host invocation, optimizing read l
 - `protocol_fee_bps: i64` — Configured protocol fee in basis points; mirrors `get_protocol_fee_bps()`. Reads `0` for pre-fee instances.
 
 The `paused` and `protocol_fee_bps` fields are read from the same storage keys (`DataKey::Paused`, `DataKey::ProtocolFeeBps`) as their standalone getters, so the summary can never drift from `is_paused()` / `get_protocol_fee_bps()`.
+
+---
+
+### `get_beneficiary() → Option<Address>`
+
+**Storage key:** `DataKey::Escrow` (instance storage, reads `InvoiceEscrow::sme_address`)  
+**Signature:** `pub fn get_beneficiary(env: Env) -> Option<Address>`
+
+Returns the current beneficiary (SME) address that receives funded principal on `withdraw`, or `None` when the escrow has not been initialized.
+
+**Requires initialization:** No — returns `None` instead of failing before `init`.  
+**Default when absent:** `None` (no `DataKey::Escrow` entry; additive-key read per ADR-007)  
+**Authorization:** None — pure read; no `require_auth`, no storage mutation.
+
+**Return value:**
+- `None` — escrow not yet initialized.
+- `Some(addr)` — the current beneficiary; updated by `rotate_beneficiary`.
 
 ---
 
@@ -447,6 +475,49 @@ Returns the optional immutable cap on cumulative principal for a single investor
 
 ---
 
+### `get_funding_progress_bps() → u32`
+
+**Storage key:** `DataKey::Escrow` (instance storage; reads `funded_amount` and `funding_target`)  
+**Signature:** `pub fn get_funding_progress_bps(env: Env) -> u32`
+
+Returns funding progress in basis points (`0..=10_000`), computed as:
+
+```text
+min(10_000, floor(funded_amount * 10_000 / funding_target))
+```
+
+**Requires initialization:** Yes — calls `get_escrow`, emitting `EscrowError::EscrowNotInitialized` (code 20) if called before `init`.  
+**Default when absent:** No default — `DataKey::Escrow` absent fails with `EscrowNotInitialized`.  
+**Authorization:** None — pure read; no storage mutation.
+
+**Rounding:** floor (truncating integer division toward zero; all operands are non-negative).
+
+**Return value:**
+- `0` when `funded_amount <= 0` or `funding_target <= 0`, or when progress is below 1 bps.
+- Capped at `10_000` (100.00%) when `funded_amount >= funding_target`.
+- Multiplication and division use checked `i128` arithmetic; overflow emits `EscrowError::FundingProgressArithmeticOverflow` (code 316).
+
+---
+
+### `get_funding_deadline_extensions() → (u32, Option<u64>)`
+
+**Storage keys:** `DataKey::FundingDeadlineExtensionCount`, `DataKey::OriginalFundingDeadline` (instance storage)  
+**Signature:** `pub fn get_funding_deadline_extensions(env: Env) -> (u32, Option<u64>)`
+
+Returns `(count, original)` where `count` is the number of accepted funding-deadline extensions and `original` is the deadline value that was current when the first extension was accepted.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `(0, None)` — no extensions have been accepted.  
+**Authorization:** None — pure read; no storage mutation.
+
+**Return value:**
+- `count` — extensions accepted so far (`0` if none).
+- `original` — `Some(deadline)` once at least one extension has been accepted; `None` otherwise.
+
+**Notes:** At most `MAX_FUNDING_DEADLINE_EXTENSIONS` (3) extensions may be accepted per escrow instance, with cumulative extension time capped by `MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS` (2,592,000 seconds / 30 days).
+
+---
+
 ## Maturity & Settlement
 
 ### `has_maturity_lock() → bool`
@@ -488,6 +559,21 @@ Returns the pro-rata denominator snapshot captured exactly once when the escrow 
   - `funding_target: i128` — Snapshot of target at close time.
   - `closed_at_ledger_timestamp: u64` — Ledger timestamp of the funding transition.
   - `closed_at_ledger_sequence: u32` — Ledger sequence at transition.
+
+---
+
+### `get_maturity_max_horizon() → u64`
+
+**Storage key:** `DataKey::MaturityMaxHorizon` (instance storage)  
+**Signature:** `pub fn get_maturity_max_horizon(env: Env) -> u64`
+
+Returns the currently configured maximum maturity horizon in seconds from ledger time. Updated by `update_maturity_max_horizon`.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `DEFAULT_MATURITY_MAX_HORIZON_SECS` = `157_680_000` (~5 years; returned when the key is absent, additive-key read per ADR-007).  
+**Authorization:** None — pure read; no storage mutation.
+
+**Notes:** Configurable updates are bounded to `MIN_MATURITY_MAX_HORIZON_SECS` (86,400) ..= `MAX_MATURITY_MAX_HORIZON_SECS` (315,360,000).
 
 Historical alias of [`get_effective_yield_bps`](#get_effective_yield_bpsinvestor-address--i64) —
 same return value, documented around the per-investor storage slot.
@@ -629,6 +715,57 @@ Returns the effective annualized yield in basis points locked in at the investor
 **Return value:**
 - Investor's tier-selected `yield_bps` when set via `fund_with_commitment`.
 - Base `InvoiceEscrow::yield_bps` for simple `fund` deposits or pre-v2 positions.
+
+---
+
+### `get_investor_share_bps(investor: Address) → u32`
+
+**Storage keys:** `DataKey::InvestorContribution(investor)` (persistent), `DataKey::Escrow` (instance storage; reads `funded_amount`)  
+**Signature:** `pub fn get_investor_share_bps(env: Env, investor: Address) -> u32`
+
+Returns the investor's read-only pro-rata share of the **current** funded total in basis points, computed as:
+
+```text
+min(10_000, floor(contribution * 10_000 / funded_amount))
+```
+
+**Requires initialization:** Yes — calls `get_escrow`, emitting `EscrowError::EscrowNotInitialized` (code 20) if called before `init`.  
+**Default when absent:** `0` when `DataKey::InvestorContribution(investor)` is absent, `funded_amount <= 0`, or the recorded contribution is `<= 0`.  
+**Authorization:** None — pure read; no storage mutation.
+
+**Rounding:** floor (truncating integer division toward zero; all operands are non-negative).
+
+**Return value:**
+- `0` when there is no funded amount or the investor has no positive recorded contribution.
+- Otherwise the capped basis-point share (`0..=10_000`). Checked `i128` multiplication/division failures also fall back to `0`.
+
+**Notes:** This is a live funding view using the current `funded_amount`; payout calculations use the immutable `DataKey::FundingCloseSnapshot` denominator instead.
+
+---
+
+### `get_investor_freeze(investor: Address) → (bool, u32)`
+
+**Storage key:** `DataKey::InvestorFrozen(investor)` (persistent)  
+**Signature:** `pub fn get_investor_freeze(env: Env, investor: Address) -> (bool, u32)`
+
+Returns the freeze status `(frozen, reason_code)` for an investor.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `(false, 0)` — not frozen, preserving additive-key semantics (ADR-007).  
+**Authorization:** None — pure read; no storage mutation.
+
+---
+
+### `get_reference_owner(reference: BytesN<32>) → Option<Address>`
+
+**Storage key:** `DataKey::ContributionReference(reference)` (persistent)  
+**Signature:** `pub fn get_reference_owner(env: Env, reference: BytesN<32>) -> Option<Address>`
+
+Returns the investor address that used `reference` via `fund_with_reference`, or `None` if the reference has never been used.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `None` (reference never used; additive-key read per ADR-007)  
+**Authorization:** None — pure read; no storage mutation.
 
 ---
 
@@ -924,3 +1061,76 @@ loop:
   process(page)
   start += page.len()
 ```
+
+---
+
+## Allowlist
+
+### `get_allowlisted_investors(start: u32, limit: u32) → Vec<Address>`
+
+**Storage keys:** `DataKey::AllowlistSlot(slot_index)` (persistent), `DataKey::AllowlistCount` (instance storage); lazily migrates legacy `DataKey::AllowlistIndex`  
+**Signature:** `pub fn get_allowlisted_investors(env: Env, start: u32, limit: u32) -> Vec<Address>`
+
+Returns a paginated slice of currently allowlisted investor addresses from dense slot storage.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `DataKey::AllowlistCount` absent is treated as `0`, so the view returns an empty `Vec`.  
+**Authorization:** None — no auth required; no TTL bumps.
+
+**Pagination contract:**
+- `limit` is capped at `MAX_INVESTOR_READ_BATCH` (`50`); larger values are silently clamped.
+- `limit == 0` or `start >= count` returns an empty `Vec`.
+- The window end is `min(start.saturating_add(min(limit, 50)), count)`; arithmetic is saturating.
+- Entries are dense-packed via swap-remove on revocation, so ordering is not preserved.
+- Missing slot entries within the window are skipped.
+
+**Notes:** Like every allowlist read/write, this view first calls `migrate_allowlist_index_if_needed`, which may migrate up to `MAX_INVESTOR_ALLOWLIST_BATCH` legacy entries per call into persistent slots (a storage write on legacy instances).
+
+---
+
+### `get_allowlisted_investors_count() → u32`
+
+**Storage key:** `DataKey::AllowlistCount` (instance storage)  
+**Signature:** `pub fn get_allowlisted_investors_count(env: Env) -> u32`
+
+Returns the total number of currently allowlisted addresses from the O(1) instance-storage counter.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `0` (additive-key read per ADR-007).  
+**Authorization:** None — no auth required; no TTL bumps.
+
+**Notes:** Lazily migrates the legacy `DataKey::AllowlistIndex` first, as described for `get_allowlisted_investors`.
+
+---
+
+### `get_investor_allowlist_expiry(investor: Address) → u64`
+
+**Storage key:** `DataKey::InvestorAllowlistExpiry(investor)` (persistent)  
+**Signature:** `pub fn get_investor_allowlist_expiry(env: Env, investor: Address) -> u64`
+
+Returns the investor-specific allowlist expiry ledger timestamp.
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `0` — no expiry; the expiry check is disabled for that investor.  
+**Authorization:** None — pure read; no storage mutation.
+
+---
+
+### `is_investor_allowlist_valid(investor: Address) → bool`
+
+**Storage keys:** `DataKey::AllowlistSlotOf(investor)` (persistent, with fallback `DataKey::InvestorAllowlisted(investor)`), `DataKey::InvestorAllowlistExpiry(investor)` (persistent)  
+**Signature:** `pub fn is_investor_allowlist_valid(env: Env, investor: Address) -> bool`
+
+Returns `true` when the investor is allowlisted and their allowlist entry has not expired:
+
+```text
+allowlisted && (expiry == 0 || ledger.timestamp() < expiry)
+```
+
+**Requires initialization:** No — works before `init`.  
+**Default when absent:** `false` if the investor is not allowlisted; absent expiry is treated as `0` (no expiry), so an allowlisted investor with no expiry is valid.  
+**Authorization:** None — pure read; no storage mutation.
+
+**Boundary:** The comparison is strict `<`; once `ledger.timestamp() >= expiry`, the view returns `false`.
+
+**Notes:** This view checks membership plus expiry only; it does not consult `is_allowlist_active()`.
