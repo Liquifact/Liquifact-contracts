@@ -1,6 +1,10 @@
 use super::*;
-use crate::{EscrowError, EscrowInitialized, DEFAULT_MATURITY_MAX_HORIZON_SECS};
+use crate::{EscrowError, EscrowInitialized, InvoiceEscrow, DEFAULT_MATURITY_MAX_HORIZON_SECS};
 use proptest::prelude::*;
+use soroban_sdk::{
+    xdr::{ContractEvent, ContractEventBody, ScMapEntry, ScVal},
+    TryFromVal,
+};
 extern crate std;
 use std::format;
 
@@ -2215,11 +2219,29 @@ fn test_invoice_id_init_return_value_matches_get_escrow() {
 
 // ── event payload: invoice_id in EscrowInitialized matches get_escrow ───
 
+fn escrow_initialized_payload(event: &ContractEvent) -> &[ScMapEntry] {
+    let ContractEventBody::V0(v0) = &event.body;
+    match &v0.data {
+        ScVal::Map(Some(map)) => map.as_slice(),
+        other => panic!("expected EscrowInitialized data map, got {other:?}"),
+    }
+}
+
+fn event_payload_field<'a>(entries: &'a [ScMapEntry], key: &str) -> &'a ScVal {
+    entries
+        .iter()
+        .find(|entry| match &entry.key {
+            ScVal::Symbol(sym) => sym.to_utf8_string_lossy() == key,
+            _ => false,
+        })
+        .map(|entry| &entry.val)
+        .unwrap_or_else(|| panic!("missing EscrowInitialized payload field `{key}`"))
+}
+
 /// After a successful `init`, the `EscrowInitialized` event must be emitted
 /// exactly once and its embedded `escrow.invoice_id` must match the value
 /// returned by `get_escrow`.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_invoice_id_matches_escrow_initialized_event_payload() {
     use soroban_sdk::testutils::Events as _;
 
@@ -2257,18 +2279,17 @@ fn test_invoice_id_matches_escrow_initialized_event_payload() {
     // Capture events before any getter calls.
     let all_events = env.events().all();
 
-    let escrow = client.get_escrow();
-
     // Exactly one event must be emitted.
-    // (events captured above before get_escrow)
     assert_eq!(
         all_events.events().len(),
         1,
         "exactly one event must be emitted by init"
     );
+    let event = all_events.events().last().unwrap().clone();
 
-    // The event must match the EscrowInitialized structure with the
-    // correct invoice_id inside the embedded escrow.
+    let escrow = client.get_escrow();
+
+    // The event must match the current EscrowInitialized struct.
     let expected = EscrowInitialized {
         name: symbol_short!("escrow_ii"),
         escrow: escrow.clone(),
@@ -2283,10 +2304,16 @@ fn test_invoice_id_matches_escrow_initialized_event_payload() {
         "EscrowInitialized event payload must embed the stored escrow including invoice_id"
     );
 
-    // The invoice_id inside the event payload's escrow must equal the
-    // Symbol built from the original string.
+    // Decode the nested escrow snapshot directly from the emitted event payload.
+    let entries = escrow_initialized_payload(&event);
+    let event_escrow =
+        InvoiceEscrow::try_from_val(&env, event_payload_field(entries, "escrow")).unwrap();
     assert_eq!(
-        escrow.invoice_id,
+        event_escrow.invoice_id, escrow.invoice_id,
+        "event escrow.invoice_id must equal get_escrow().invoice_id"
+    );
+    assert_eq!(
+        event_escrow.invoice_id,
         Symbol::new(&env, id),
         "event escrow.invoice_id must round-trip to the original string"
     );
@@ -2295,7 +2322,6 @@ fn test_invoice_id_matches_escrow_initialized_event_payload() {
 /// Variant: init with a registry present; the event payload's embedded
 /// `escrow.invoice_id` must still match `get_escrow` and the original string.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_invoice_id_matches_event_payload_with_registry_present() {
     use soroban_sdk::testutils::Events as _;
 
@@ -2334,19 +2360,21 @@ fn test_invoice_id_matches_event_payload_with_registry_present() {
     // Capture events before any getter calls.
     let all_events = env.events().all();
 
-    let escrow = client.get_escrow();
     assert_eq!(
         all_events.events().len(),
         1,
         "exactly one event must be emitted by init"
     );
+    let event = all_events.events().last().unwrap().clone();
+
+    let escrow = client.get_escrow();
 
     let expected = EscrowInitialized {
         name: symbol_short!("escrow_ii"),
         escrow: escrow.clone(),
         funding_token: token,
         treasury,
-        registry: Some(registry),
+        registry: Some(registry.clone()),
         has_maturity_lock: true,
     };
     assert_eq!(
@@ -2355,9 +2383,26 @@ fn test_invoice_id_matches_event_payload_with_registry_present() {
         "EscrowInitialized event payload must match stored escrow when registry is present"
     );
 
+    let entries = escrow_initialized_payload(&event);
+    let event_escrow =
+        InvoiceEscrow::try_from_val(&env, event_payload_field(entries, "escrow")).unwrap();
     assert_eq!(
-        escrow.invoice_id,
+        event_escrow.invoice_id, escrow.invoice_id,
+        "event escrow.invoice_id must equal get_escrow().invoice_id (registry present)"
+    );
+    assert_eq!(
+        event_escrow.invoice_id,
         Symbol::new(&env, id),
         "event escrow.invoice_id must round-trip to the original string (registry present)"
+    );
+
+    let registry_val = event_payload_field(entries, "registry");
+    let ScVal::Address(sc_registry) = registry_val else {
+        panic!("expected registry field to be ScVal::Address, got {registry_val:?}");
+    };
+    let event_registry = Address::try_from_val(&env, sc_registry).unwrap();
+    assert_eq!(
+        event_registry, registry,
+        "EscrowInitialized.registry must carry the configured registry address"
     );
 }
