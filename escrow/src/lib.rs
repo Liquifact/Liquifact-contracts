@@ -1365,6 +1365,15 @@ pub(crate) fn is_pre_settlement_status(status: u32) -> bool {
     matches!(status, 0 | 1)
 }
 
+/// Predicate: `true` when the escrow's funded principal has reached its funding target.
+///
+/// Single source of truth for the funding-completion comparison, shared by the
+/// `fund_impl` status transition and the [`LiquifactEscrow::is_fully_funded`] read view.
+#[inline(always)]
+pub(crate) fn funding_target_reached(escrow: &InvoiceEscrow) -> bool {
+    escrow.funded_amount >= escrow.funding_target
+}
+
 /// `true` when `maturity == 0` (no maturity lock — vacuously reached) or the current
 /// ledger timestamp is `>= maturity` (inclusive boundary). Mirrors the settlement
 /// maturity gate used by [`LiquifactEscrow::settle`] and
@@ -3863,6 +3872,17 @@ impl LiquifactEscrow {
             .instance()
             .get(&DataKey::Escrow)
             .unwrap_or_else(|| fail(&env, EscrowError::EscrowNotInitialized))
+    }
+
+    /// Returns `true` when `funded_amount >= funding_target` for the stored escrow.
+    ///
+    /// Mirrors the funding-completion predicate used by the `fund_impl` status
+    /// transition (`funding_target_reached`). Emits
+    /// [`EscrowError::EscrowNotInitialized`] (code 20) if called before
+    /// [`LiquifactEscrow::init`].
+    pub fn is_fully_funded(env: Env) -> bool {
+        let escrow = Self::get_escrow(env);
+        funding_target_reached(&escrow)
     }
 
     /// Returns the current beneficiary (SME) address that receives funded principal on
@@ -7437,7 +7457,7 @@ impl LiquifactEscrow {
         // amount, promote the escrow to funded and capture the immutable close snapshot
         // exactly once — mirroring the promotion logic in `fund`/`fund_with_commitment`.
         if escrow.funded_amount > 0
-            && escrow.funded_amount >= new_target
+            && funding_target_reached(&escrow)
             && !env
                 .storage()
                 .instance()
@@ -8405,7 +8425,7 @@ impl LiquifactEscrow {
         escrow.funded_amount = new_funded_amount;
 
         let old_status = escrow.status;
-        if escrow.status == 0 && escrow.funded_amount >= escrow.funding_target {
+        if escrow.status == 0 && funding_target_reached(&escrow) {
             escrow.status = 1;
             if !env
                 .storage()
