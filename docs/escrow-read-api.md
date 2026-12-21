@@ -29,6 +29,15 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_legal_hold_clear_delay](#get_legal_hold_clear_delay--u64)
 - [get_legal_hold_clearable_at](#get_legal_hold_clearable_at--optionu64)
 
+**Pause & Pauser:**
+- [get_pause_state](#get_pause_state--optionpausestate)
+- [get_paused_at](#get_paused_at--optionu64)
+- [get_pause_remaining_secs](#get_pause_remaining_secs--optionu64)
+- [get_pause_max_duration](#get_pause_max_duration--u64)
+- [get_pause_cooldown](#get_pause_cooldown--u64)
+- [get_pause_rate_limit](#get_pause_rate_limit--u32-u64)
+- [get_pauser](#get_pauser--optionaddress)
+
 **Funding Constraints:**
 - [get_funding_deadline](#get_funding_deadline--optionu64)
 - [is_funding_expired](#is_funding_expired--bool)
@@ -924,3 +933,173 @@ loop:
   process(page)
   start += page.len()
 ```
+
+---
+
+## Pause & Pauser
+
+Operational pause status and configuration views. All seven are **pure reads** — no
+authorization, no storage mutation, no TTL bumps — and are never blocked by an active
+pause. For the full pause model (who may pause, gated entrypoints, auto-expiry, cooldown,
+and rate limiting), see [`docs/escrow-pause.md`](escrow-pause.md).
+
+`PauseScope` selects which entrypoint family a pause blocks:
+
+| `PauseScope` | Value | Blocks |
+|--------------|-------|--------|
+| `Funding` | `0` | `fund` / `fund_with_commitment` / `fund_batch` |
+| `Settlement` | `1` | `settle` |
+| `Withdrawal` | `2` | `withdraw` |
+| `Claims` | `3` | `claim_investor_payout` |
+| `All` | `4` | every gated entrypoint above |
+
+### `get_pause_state() → Option<PauseState>`
+
+**Storage key:** `DataKey::PauseState` (falls back to `DataKey::Paused` / `DataKey::PausedAt`)  
+**Signature:** `pub fn get_pause_state(env: Env) -> Option<PauseState>`
+
+Returns the typed, scoped pause state — which flows are blocked and why — for the currently
+effective pause. Evaluates auto-expiry first (via the same `paused_active` predicate the
+gates use), so an auto-expired pause reports as inactive.
+
+**Requires initialization:** No  
+**Default when no pause active:** `None`
+
+**Return value:**
+- `None` when no pause is effective: never paused, explicitly cleared, or auto-expired
+  (`now >= PausedAt + PauseMaxDurationSecs` with a nonzero max duration).
+- `Some(PauseState { scope, reason, activated_at })` when a pause is effective.
+  - `scope`: the active `PauseScope` (`Funding`, `Settlement`, `Withdrawal`, `Claims`, or `All`).
+  - `reason`: `PauseReason` (`Maintenance`, `Incident`, `Security`, or `TokenIntegration`).
+  - `activated_at`: ledger timestamp of activation (the original `PausedAt`, never reset by a
+    widening re-pause).
+- **Legacy pause fallback:** if `DataKey::Paused` is set and effective but no `PauseState`
+  key exists (an instance predating the typed feature), returns a synthesized state with
+  `scope = All`, `reason = Incident`, and `activated_at = PausedAt` (or `0` if absent), so it
+  stays consistent with `is_paused()`.
+
+See [`docs/escrow-pause.md`](escrow-pause.md) for `PauseScope`/`PauseReason` semantics and
+scope-widening rules.
+
+---
+
+### `get_paused_at() → Option<u64>`
+
+**Storage key:** `DataKey::PausedAt`  
+**Signature:** `pub fn get_paused_at(env: Env) -> Option<u64>`
+
+Returns the ledger timestamp of the most recent `set_paused(true)` activation.
+
+**Requires initialization:** No  
+**Default when no pause active:** `None` (pause has never been activated)
+
+**Return value:**
+- `Some(timestamp)` once a pause has been activated. The value is the raw stored `PausedAt`
+  and is **not** cleared by an explicit `set_paused(false)` unpause or by auto-expiry — it
+  reflects the last activation clock and is preserved across a widening re-pause.
+- `None` only when the pause has never been activated.
+
+To determine whether a pause is *currently* effective (accounting for auto-expiry) use
+[`get_pause_state`](#get_pause_state--optionpausestate) or [`get_pause_remaining_secs`](#get_pause_remaining_secs--optionu64)
+rather than this raw timestamp. See [`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+### `get_pause_remaining_secs() → Option<u64>`
+
+**Storage keys:** `DataKey::Paused`, `DataKey::PausedAt`, `DataKey::PauseMaxDurationSecs`  
+**Signature:** `pub fn get_pause_remaining_secs(env: Env) -> Option<u64>`
+
+Returns the seconds remaining before the effective pause auto-expires, computed as
+`PausedAt + PauseMaxDurationSecs - now` using saturating arithmetic.
+
+**Requires initialization:** No  
+**Default when no pause active:** `None`
+
+**Return value:**
+- `None` when any of:
+  - no pause is effective (`paused_active` is false — never paused, explicitly cleared, or
+    already auto-expired);
+  - `max_duration == 0` (auto-expiry disabled / unlimited);
+  - the pause is at or past its expiry boundary (`now >= PausedAt + PauseMaxDurationSecs`).
+- `Some(remaining)` with `remaining > 0` while a bounded pause is still effective
+  (`now < PausedAt + PauseMaxDurationSecs`).
+
+**None vs Some(0):** at the expiry boundary `paused_active` already returns `false`, so this
+view returns `None` (never `Some(0)`) at and after expiry. A caller treating "active"
+strictly as `Some(_)` therefore stays in lockstep with the pause gates. See
+[`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+### `get_pause_max_duration() → u64`
+
+**Storage key:** `DataKey::PauseMaxDurationSecs`  
+**Signature:** `pub fn get_pause_max_duration(env: Env) -> u64`
+
+Returns the configured auto-expiry duration (in ledger seconds) for a pause.
+
+**Requires initialization:** No  
+**Default when unset:** `0` (unlimited — pause does not auto-expire; legacy behaviour)
+
+**Return value:**
+- `0` — auto-expiry disabled; a pause stays effective until explicitly cleared.
+- Nonzero value — bounded window in `[MIN_PAUSE_MAX_DURATION_SECS, MAX_PAUSE_MAX_DURATION_SECS]`
+  (3 600 .. 7 776 000 seconds). After this many seconds from `PausedAt` the gate treats the
+  pause as inactive. Does not itself record any scope; see [`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+### `get_pause_cooldown() → u64`
+
+**Storage key:** `DataKey::PauseCooldownSecs`  
+**Signature:** `pub fn get_pause_cooldown(env: Env) -> u64`
+
+Returns the configured cooldown (in ledger seconds) that must elapse after a pause
+auto-expires before a new pause may be activated.
+
+**Requires initialization:** No  
+**Default when unset:** `0` (no cooldown)
+
+**Return value:**
+- `0` — no cooldown; a new pause may start immediately after expiry.
+- Nonzero value — earliest re-activation is `PausedAt + max_duration + cooldown`. Has no
+  effect on an explicit unpause or on widening an already-active pause. Bounded by
+  `MAX_PAUSE_MAX_DURATION_SECS`. See [`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+### `get_pause_rate_limit() → (u32, u64)`
+
+**Storage keys:** `DataKey::PauseToggleLimit`, `DataKey::PauseToggleWindowSecs`  
+**Signature:** `pub fn get_pause_rate_limit(env: Env) -> (u32, u64)`
+
+Returns the configured pause-toggle rate limit as `(max_toggles, window_secs)`.
+
+**Requires initialization:** No  
+**Default when unset:** `(0, 0)` (rate limiting disabled / unlimited)
+
+**Return value:**
+- `(0, 0)` — unlimited; no restriction on how often the pause can be toggled.
+- `(max_toggles, window_secs)` — at most `max_toggles` toggles (admin `set_paused` and
+  `pause_as_pauser` combined) within a rolling `window_secs` window. The same tuple applies
+  regardless of `PauseScope`. See [`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+### `get_pauser() → Option<Address>`
+
+**Storage key:** `DataKey::Pauser`  
+**Signature:** `pub fn get_pauser(env: Env) -> Option<Address>`
+
+Returns the configured emergency-pause key that may call `pause_as_pauser` to activate or
+widen a pause.
+
+**Requires initialization:** No  
+**Default when unset:** `None` (no pauser role configured)
+
+**Return value:**
+- `None` when no pauser is configured (or after `set_pauser(None)` revokes it).
+- `Some(Address)` when a pauser is configured. The pauser may only activate/widen a pause;
+  it cannot unpause, change pause configuration, or extend past max duration. `get_pause_state`'s
+  `PauseScope` is unaffected by who initiated the pause. See [`docs/escrow-pause.md`](escrow-pause.md).
