@@ -75,6 +75,19 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_distributed_principal](#get_distributed_principal--i128)
 - [get_reconciliation](#get_reconciliation--reconciliationview)
 
+**Callback Binding:**
+- [get_callback](#get_callbacknonce-u64--optioncallbackcontext)
+- [get_callback_nonce](#get_callback_nonce--u64)
+- [is_callback_consumed](#is_callback_consumednonce-u64--bool)
+
+**Timelocked Upgrades:**
+- [get_pending_upgrade](#get_pending_upgrade--optionbytesn32-u64)
+
+**Storage, Schema & Yield Config:**
+- [get_storage_limit](#get_storage_limit--u32)
+- [get_collateral_version](#get_collateral_version--u32)
+- [get_yield_tier_config](#get_yield_tier_config--yieldtierconfig)
+
 ---
 
 ## Core Escrow State
@@ -924,3 +937,158 @@ loop:
   process(page)
   start += page.len()
 ```
+
+
+## Callback Binding
+
+### `get_callback(nonce: u64) → Option<CallbackContext>`
+
+**Storage key:** `DataKey::CallbackContext(nonce)` (instance storage)
+**Signature:** `pub fn get_callback(env: Env, nonce: u64) -> Option<CallbackContext>`
+
+Returns the registered callback context for `nonce`.
+
+**Requires initialization:** No
+**Default when absent:** `None` (no callback registered for this nonce)
+
+**Return value:**
+- `Some(CallbackContext)` for a registered callback, whether consumed or not.
+- `None` when no callback was registered with `nonce`.
+
+**Related mutating entrypoints:**
+- `register_callback(origin, phase)` allocates the next nonce and stores a new `CallbackContext` with `consumed = false`.
+- `execute_callback(nonce, origin, phase)` validates the context and sets `consumed = true`.
+
+### `CallbackContext` fields
+
+| Field | Type | Description |
+|---|---|---|
+| `origin` | `Address` | External contract address authorized to execute this callback. |
+| `nonce` | `u64` | Unique invocation nonce assigned when the callback was registered. |
+| `phase` | `u32` | Expected lifecycle phase / flow identifier for this callback. |
+| `created_at` | `u64` | Ledger timestamp when this callback was registered. |
+| `consumed` | `bool` | Whether this callback has already been executed. |
+
+---
+
+### `get_callback_nonce() → u64`
+
+**Storage key:** `DataKey::CallbackNonce`
+**Signature:** `pub fn get_callback_nonce(env: Env) -> u64`
+
+Returns the current callback invocation nonce counter.
+
+**Requires initialization:** No
+**Default when absent:** `0` (no callbacks registered)
+
+**Return value:**
+- `u64` counter of the last allocated callback nonce.
+- `0` before any callback is registered.
+
+**Related mutating entrypoint:** `register_callback(origin, phase)` reads this counter, adds `1` with checked arithmetic, stores the new value, and returns the allocated nonce. The first registered callback receives nonce `1`.
+
+---
+
+### `is_callback_consumed(nonce: u64) → bool`
+
+**Storage key:** `DataKey::CallbackContext(nonce)` (instance storage)
+**Signature:** `pub fn is_callback_consumed(env: Env, nonce: u64) -> bool`
+
+Returns whether the callback for `nonce` has been consumed.
+
+**Requires initialization:** No
+**Default when absent:** `false` (unconsumed or non-existent callback)
+
+**Return value:**
+- `true` when a stored context exists and `context.consumed == true`.
+- `false` when the context is unconsumed or no context exists for `nonce`.
+
+**Related mutating entrypoints:** `register_callback(origin, phase)` stores `consumed = false`; `execute_callback(nonce, origin, phase)` sets `consumed = true` after validation.
+
+---
+
+## Timelocked Upgrades
+
+### `get_pending_upgrade() → Option<(BytesN<32>, u64)>`
+
+**Storage key:** `DataKey::PendingUpgrade` (instance storage)
+**Signature:** `pub fn get_pending_upgrade(env: Env) -> Option<(BytesN<32>, u64)>`
+
+Returns the current pending upgrade proposal, or `None` if no proposal is pending.
+
+**Requires initialization:** No
+**Default when absent:** `None`
+
+**Return value:** `Option<(BytesN<32>, u64)>` where the tuple is:
+- `BytesN<32>` — proposed new contract WASM hash.
+- `u64` — earliest ledger timestamp `eta` at which `execute_upgrade` may run.
+
+**Timelock and execution window constants:**
+- `UPGRADE_TIMELOCK_SECS = 172_800` (48 hours). `propose_upgrade(new_wasm_hash)` sets `eta = now + UPGRADE_TIMELOCK_SECS`.
+- `UPGRADE_EXECUTION_WINDOW_SECS = 604_800` (7 days). `execute_upgrade` requires `now >= eta` (else `EscrowError::UpgradeTimelockActive`) and `now <= eta + UPGRADE_EXECUTION_WINDOW_SECS` (else `EscrowError::UpgradeProposalExpired`).
+- After the execution window, the proposal is expired and must be re-proposed.
+
+**Related mutating entrypoints:**
+- `propose_upgrade(new_wasm_hash)` stores `(new_wasm_hash, eta)` in `DataKey::PendingUpgrade` and replaces any earlier proposal.
+- `cancel_upgrade()` removes `DataKey::PendingUpgrade`.
+- `execute_upgrade()` removes `DataKey::PendingUpgrade` before calling `update_current_contract_wasm`.
+
+---
+
+## Storage, Schema & Yield Config
+
+### `get_storage_limit() → u32`
+
+**Storage key:** `DataKey::StorageLimit`
+**Signature:** `pub fn get_storage_limit(env: Env) -> u32`
+
+Returns the admin-configured storage TTL extension horizon in ledgers.
+
+**Requires initialization:** No
+**Default when absent:** `INSTANCE_TTL_MIN_EXTENSION_LEDGERS` = `60 * 60` (`3600`) ledgers
+
+**Return value:**
+- `u32` storage TTL extension horizon in ledgers.
+- Falls back to `INSTANCE_TTL_MIN_EXTENSION_LEDGERS` when `DataKey::StorageLimit` is unset.
+
+**Related mutating entrypoint:** `set_storage_limit(limit)` requires the current admin signature, checks that `limit` is in `MIN_STORAGE_LIMIT_LEDGERS` (`1`) through `MAX_STORAGE_LIMIT_LEDGERS` (`31_536_000`) inclusive, stores it under `DataKey::StorageLimit`, and returns the new limit. Out-of-range values fail with `EscrowError::StorageLimitOutOfRange`.
+
+---
+
+### `get_collateral_version() → u32`
+
+**Storage key:** `DataKey::Version` (read through `get_version`)
+**Signature:** `pub fn get_collateral_version(env: Env) -> u32`
+
+Returns the schema version associated with collateral metadata. Delegates to `Self::get_version(env)`, so it always equals `get_version()`.
+
+**Requires initialization:** No
+**Default when absent:** `0` (before `init`)
+
+**Return value:**
+- `u32` schema version; matches `get_version()`.
+
+**Related mutating entrypoint:** No dedicated mutator. `init` writes `DataKey::Version`; this view mirrors `get_version`.
+
+---
+
+### `get_yield_tier_config() → YieldTierConfig`
+
+**Storage keys:** `DataKey::Escrow` (for `yield_bps`), `DataKey::YieldTierTable`
+**Signature:** `pub fn get_yield_tier_config(env: Env) -> YieldTierConfig`
+
+Returns the combined base yield and yield-tier table in a single read.
+
+**Requires initialization:** No
+**Default when absent:** `YieldTierConfig { base_yield_bps: 0, tiers: [] }` before `init`
+
+**Return value (`YieldTierConfig` fields):**
+
+| Field | Type | Description |
+|---|---|---|
+| `base_yield_bps` | `i64` | Escrow base annual yield in basis points. `0` before `init`. |
+| `tiers` | `Vec<YieldTier>` | Configured yield-tier ladder. Empty before `init` or when no tiers were configured. |
+
+After `init`, `base_yield_bps` matches `InvoiceEscrow::yield_bps` and `tiers` matches `get_yield_tiers()`.
+
+**Related mutating entrypoint:** No post-init mutator. `init` writes the base yield and the immutable tier table.
