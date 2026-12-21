@@ -156,6 +156,9 @@ Codes raised by the SME collateral commitment entrypoints.
 | `CollateralAssetChangeAfterFunding` | 305 | A collateral record tried to change the asset after funding began. |
 | `CollateralDecreaseAfterFunding` | 306 | A collateral record tried to decrease the amount after funding began. |
 | `CollateralBatchMixedAssets` | 307 | `batch_record_collateral` entries reference different assets. |
+| `CollateralLimitExceeded` | 319 | `record_sme_collateral_commitment` or `batch_record_collateral` received an amount above the configured collateral limit. |
+| `CollateralLimitNotPositive` | 320 | `set_collateral_limit` received a limit `<= 0`. |
+| `CollateralLimitExceedsMax` | 321 | `set_collateral_limit` received a limit above `MAX_INVOICE_AMOUNT`. |
 
 ## Allowlist & Investor Batch Errors
 

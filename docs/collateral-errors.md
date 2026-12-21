@@ -8,7 +8,7 @@ For a complete list of all escrow error codes, see [`docs/escrow-error-messages.
 
 ## Stability and Category Mapping
 
-Collateral-specific errors are grouped under the **SME Collateral** range (codes `60–62`) and the general **Funding deadline / balance / state** range (code `169`).
+Collateral-specific errors are grouped under the **SME Collateral** range (codes `60–64`, `303–307`, `319–321`) and the general **Funding deadline / balance / state** range (code `169`).
 
 All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/lib.rs) inside the `EscrowError` enum. They are stable, append-only, and represented as `u32` values.
 
@@ -50,7 +50,31 @@ All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/l
 
 ---
 
-### 5. `NoCollateralToClear` (Code `169`)
+### 5. `CollateralLimitExceeded` (Code `319`)
+* **Variant:** `EscrowError::CollateralLimitExceeded`
+* **Entrypoints:** `record_sme_collateral_commitment`, `batch_record_collateral`
+* **Trigger Condition:** The commitment `amount` is strictly greater than the configured collateral limit (`get_collateral_limit()`, default `MAX_INVOICE_AMOUNT`). For batches, every item is pre-validated before any write, so one over-limit item rejects the whole batch atomically.
+* **How to Avoid:** Keep every commitment amount at or below `get_collateral_limit()` (or the admin can raise the limit with `set_collateral_limit`).
+
+---
+
+### 6. `CollateralLimitNotPositive` (Code `320`)
+* **Variant:** `EscrowError::CollateralLimitNotPositive`
+* **Entrypoint:** `set_collateral_limit`
+* **Trigger Condition:** The admin supplies a limit less than or equal to zero (`limit <= 0`).
+* **How to Avoid:** Pass a strictly positive limit.
+
+---
+
+### 7. `CollateralLimitExceedsMax` (Code `321`)
+* **Variant:** `EscrowError::CollateralLimitExceedsMax`
+* **Entrypoint:** `set_collateral_limit`
+* **Trigger Condition:** The admin supplies a limit greater than `MAX_INVOICE_AMOUNT`.
+* **How to Avoid:** Pass a limit in `1..=MAX_INVOICE_AMOUNT`.
+
+---
+
+### 8. `NoCollateralToClear` (Code `169`)
 * **Variant:** `EscrowError::NoCollateralToClear`
 * **Entrypoint:** `clear_sme_collateral_commitment`
 * **Trigger Condition:** The function attempts to clear the SME collateral commitment but no commitment pledge (`DataKey::SmeCollateralPledge`) is currently stored in the contract instance.
@@ -62,7 +86,8 @@ All errors in this contract are defined in [`escrow/src/lib.rs`](../escrow/src/l
 
 All collateral-mutating entrypoints require authorization from the configured SME address (`InvoiceEscrow::sme_address`):
 
-- `record_sme_collateral_commitment` enforces authorization by invoking `sme_address.require_auth()`.
+- `record_sme_collateral_commitment` and `batch_record_collateral` enforce authorization by invoking `sme_address.require_auth()`.
 - `clear_sme_collateral_commitment` enforces authorization by invoking `sme_address.require_auth()`.
+- `set_collateral_limit` is admin-only and enforces authorization by invoking `admin.require_auth()` via `load_escrow_require_admin`.
 
 If an unauthorized address invokes these functions, Soroban's native authentication framework will reject the invocation with a standard host authorization failure rather than returning a custom `EscrowError` code.
