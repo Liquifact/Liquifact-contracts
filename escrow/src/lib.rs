@@ -1138,6 +1138,36 @@ pub enum EscrowError {
     /// [`LiquifactEscrow::expire_funding`] called while the funding deadline is unset or has
     /// not yet passed (`now <= deadline`).
     FundingNotExpired = 318,
+    /// `calculate_principal_plus_yield` received a negative principal.
+    PrincipalNegative = 319,
+}
+
+/// Calculate principal plus its yield coupon using floor rounding.
+///
+/// The environment is required to report validation and arithmetic failures as typed
+/// contract errors.
+///
+/// # Errors
+///
+/// Panics with [`EscrowError::PrincipalNegative`] for negative principal,
+/// [`EscrowError::YieldBpsOutOfRange`] when `yield_bps` is outside `0..=10_000`,
+/// or [`EscrowError::ComputePayoutArithmeticOverflow`] when checked arithmetic overflows.
+pub fn calculate_principal_plus_yield(env: &Env, principal: i128, yield_bps: i64) -> i128 {
+    ensure(env, principal >= 0, EscrowError::PrincipalNegative);
+    ensure(
+        env,
+        (0..=10_000).contains(&yield_bps),
+        EscrowError::YieldBpsOutOfRange,
+    );
+
+    let coupon = principal
+        .checked_mul(yield_bps as i128)
+        .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
+        .checked_div(10_000)
+        .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow));
+    principal
+        .checked_add(coupon)
+        .unwrap_or_else(|| fail(env, EscrowError::ComputePayoutArithmeticOverflow))
 }
 
 #[inline(always)]

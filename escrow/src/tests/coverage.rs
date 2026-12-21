@@ -156,6 +156,7 @@ fn escrow_error_discriminants_match_canonical_table() {
         (EscrowError::TierLockNotIncreasing, 12),
         (EscrowError::TierYieldNotNonDecreasing, 13),
         (EscrowError::AmountExceedsMax, 14),
+        (EscrowError::PrincipalNegative, 319),
         (EscrowError::EscrowNotInitialized, 20),
         (EscrowError::FundingTokenNotSet, 21),
         (EscrowError::TreasuryNotSet, 22),
@@ -234,7 +235,7 @@ fn escrow_error_discriminants_match_canonical_table() {
         (EscrowError::TargetExceedsInvoiceAmount, 267),
         (EscrowError::FundedAmountExceedsSafeEnvelope, 268),
     ];
-    assert_eq!(TABLE.len(), 91);
+    assert_eq!(TABLE.len(), 92);
     for (variant, code) in TABLE {
         assert_eq!(*variant as u32, *code, "discriminant drift for code {code}");
     }
