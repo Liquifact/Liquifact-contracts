@@ -62,10 +62,12 @@ rebind_registry_ref(registry: Option<Address>)
 
 - **Auth:** requires the signature of the current escrow admin.
 - **Effect:** writes `Some(addr)` to `DataKey::RegistryRef`, or removes the key
-  when passed `None`.
+  when passed `None`. Rejected with `EscrowError::RegistryImmutableAfterFunding`
+  once any principal has been recorded (`funded_amount > 0`).
 - **Event:** emits `RegistryRefRebound { name: "reg_rebind", invoice_id, registry }`.
 
-The pointer may be rebound any number of times and at any escrow status.
+The pointer may be rebound any number of times while the escrow is still
+un-funded (`funded_amount == 0`). Once funding begins it is immutable metadata.
 
 ### 3. Clear
 
@@ -144,8 +146,9 @@ rights; the old admin is locked out.
 - The registry pointer is never consulted for settlement-critical decisions.
   A doc-backing test in [`escrow/src/tests/admin.rs`](../escrow/src/tests/admin.rs)
   (`test_registry_ref_does_not_affect_settlement_or_funding`) asserts this
-  invariant: binding, rebinding, and clearing the pointer does not change
-  `funded_amount` or any settlement outcome.
+  invariant: binding, rebinding, and clearing the pointer (while un-funded) does
+  not change `funded_amount` or any funding/settlement outcome, which remains
+  identical to an escrow whose registry pointer is never mutated.
 - The pointer is stored in instance storage with the escrow's TTL. It is not
   stored in persistent storage and will be absent (read as `None`) on an expired
   or archived contract instance.
