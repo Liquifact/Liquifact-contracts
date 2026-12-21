@@ -231,6 +231,13 @@ pub const MAX_FUNDING_DEADLINE_EXTENSIONS: u32 = 3;
 /// Rejected with [`EscrowError::FundingDeadlineExtensionTooLong`] when exceeded.
 pub const MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS: u64 = 2_592_000; // 30 days
 
+/// Maximum configurable legal-hold clear delay (30 days in seconds).
+///
+/// [`LiquifactEscrow::set_legal_hold_clear_delay`] rejects values above this bound with
+/// [`EscrowError::LegalHoldClearDelayOutOfRange`], keeping `request_clear_legal_hold`'s
+/// `now + delay` computation well clear of `u64` overflow.
+pub const MAX_LEGAL_HOLD_CLEAR_DELAY_SECS: u64 = 2_592_000; // 30 days
+
 // ---------------------------------------------------------------------------
 // Bounded fee schedule
 // ---------------------------------------------------------------------------
@@ -1138,6 +1145,14 @@ pub enum EscrowError {
     /// [`LiquifactEscrow::expire_funding`] called while the funding deadline is unset or has
     /// not yet passed (`now <= deadline`).
     FundingNotExpired = 318,
+    /// [`LiquifactEscrow::set_legal_hold_clear_delay`] called while a legal-hold clear
+    /// request is pending ([`DataKey::LegalHoldClearableAt`] is set). Cancel the pending
+    /// request via [`LiquifactEscrow::cancel_clear_legal_hold`] before changing the delay so
+    /// an admin cannot shorten an in-flight clear window.
+    LegalHoldClearPending = 319,
+    /// [`LiquifactEscrow::set_legal_hold_clear_delay`] received a delay above
+    /// [`MAX_LEGAL_HOLD_CLEAR_DELAY_SECS`] (30 days).
+    LegalHoldClearDelayOutOfRange = 320,
 }
 
 #[inline(always)]
@@ -2637,10 +2652,9 @@ pub struct LegalHoldClearRequested {
     pub clearable_at: u64,
 }
 
-#[allow(dead_code)]
+/// Emitted by [`LiquifactEscrow::set_legal_hold_clear_delay`] when the configured delay
+/// changes. No-op updates (same value) emit no event.
 #[contractevent]
-/// NOTE: Defined but never emitted — no `update_legal_hold_clear_delay` setter
-/// exists yet.  Marked as dead code; remove or wire up when the feature is added.
 pub struct LegalHoldClearDelayUpdated {
     #[topic]
     pub name: Symbol,
@@ -4472,6 +4486,61 @@ impl LiquifactEscrow {
     /// `None` means no request has been recorded.
     pub fn get_legal_hold_clearable_at(env: Env) -> Option<u64> {
         env.storage().instance().get(&DataKey::LegalHoldClearableAt)
+    }
+
+    /// Admin-only setter for the legal-hold clear delay in seconds.
+    ///
+    /// Stores `delay` under [`DataKey::LegalHoldClearDelay`]; `0` removes the key and
+    /// disables the delay (the two-step clear path then clears immediately at `now`).
+    /// Values above [`MAX_LEGAL_HOLD_CLEAR_DELAY_SECS`] (30 days) are rejected with
+    /// [`EscrowError::LegalHoldClearDelayOutOfRange`].
+    ///
+    /// # Errors
+    /// - [`EscrowError::LegalHoldClearDelayOutOfRange`] if `delay > MAX_LEGAL_HOLD_CLEAR_DELAY_SECS`.
+    /// - [`EscrowError::LegalHoldClearPending`] if a clear request is pending
+    ///   ([`DataKey::LegalHoldClearableAt`] is set).
+    ///
+    /// # Events
+    /// Emits [`LegalHoldClearDelayUpdated`] with the old and new delay when the value
+    /// changes; setting the current value is a silent no-op.
+    pub fn set_legal_hold_clear_delay(env: Env, delay: u64) {
+        let escrow = Self::load_escrow_require_admin(&env);
+
+        ensure(
+            &env,
+            delay <= MAX_LEGAL_HOLD_CLEAR_DELAY_SECS,
+            EscrowError::LegalHoldClearDelayOutOfRange,
+        );
+        ensure(
+            &env,
+            !env.storage()
+                .instance()
+                .has(&DataKey::LegalHoldClearableAt),
+            EscrowError::LegalHoldClearPending,
+        );
+
+        let old_delay = Self::get_legal_hold_clear_delay(env.clone());
+        if old_delay == delay {
+            return;
+        }
+
+        if delay == 0 {
+            env.storage()
+                .instance()
+                .remove(&DataKey::LegalHoldClearDelay);
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::LegalHoldClearDelay, &delay);
+        }
+
+        LegalHoldClearDelayUpdated {
+            name: symbol_short!("lh_delay"),
+            invoice_id: escrow.invoice_id,
+            old_delay,
+            new_delay: delay,
+        }
+        .publish(&env);
     }
 
     /// Minimum principal per [`LiquifactEscrow::fund`] or [`LiquifactEscrow::fund_with_commitment`] call

@@ -104,6 +104,7 @@ mod funding_state_view;
 mod integration_status_guards;
 mod investor_freeze;
 mod legal_hold;
+mod legal_hold_delay_setter;
 mod legal_hold_state_machine;
 mod maturity_horizon;
 mod migration_errors;

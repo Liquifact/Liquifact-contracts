@@ -490,6 +490,10 @@ fn call_set_hold(_env: &Env, h: &mut Harness<'_>) {
     h.client.set_legal_hold(&true);
 }
 
+fn call_set_legal_hold_clear_delay(_env: &Env, h: &mut Harness<'_>) {
+    h.client.set_legal_hold_clear_delay(&60u64);
+}
+
 fn call_request_clear_hold(_env: &Env, h: &mut Harness<'_>) {
     h.client.request_clear_legal_hold();
 }
@@ -923,6 +927,13 @@ const CASES: &[Case] = &[
         topic: "legalhld",
         setup: setup_plain,
         call: call_set_hold,
+    },
+    Case {
+        group: "pause",
+        entrypoint: "set_legal_hold_clear_delay",
+        topic: "lh_delay",
+        setup: setup_plain,
+        call: call_set_legal_hold_clear_delay,
     },
     Case {
         group: "pause",
@@ -1463,6 +1474,7 @@ const ALL_PUB_FNS: &[&str] = &[
     "get_pause_rate_limit",
     "get_paused_at",
     "set_legal_hold",
+    "set_legal_hold_clear_delay",
     "request_clear_legal_hold",
     "set_allowlist_active",
     "is_allowlist_active",

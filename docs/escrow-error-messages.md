@@ -324,6 +324,8 @@ Codes raised by `unfund`.
 | `LegalHoldClearDelayOverflow` | 152 | `request_clear_legal_hold` overflowed computing the clear ready-at timestamp. |
 | `LegalHoldNotActive` | 299 | `request_clear_legal_hold` or `clear_legal_hold_after_delay` called with no active legal hold. |
 | `LegalHoldAlreadyActive` | 300 | `set_legal_hold(true)` called while a legal hold is already active. |
+| `LegalHoldClearPending` | 319 | `set_legal_hold_clear_delay` called while a clear request is pending (`get_legal_hold_clearable_at` is `Some`). Cancel the pending request via `cancel_clear_legal_hold` first. |
+| `LegalHoldClearDelayOutOfRange` | 320 | `set_legal_hold_clear_delay` received a delay above `MAX_LEGAL_HOLD_CLEAR_DELAY_SECS` (30 days / 2,592,000 seconds). |
 
 ## Beneficiary Rotation Errors
 

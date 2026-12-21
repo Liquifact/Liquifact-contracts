@@ -263,6 +263,8 @@ escrow_error_table! {
     FundingNotExpired = 318,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
+    LegalHoldClearPending = 319,
+    LegalHoldClearDelayOutOfRange = 320,
 }
 
 /// Parses `| `Name` | code | ... |` table rows into `(name, code)` pairs, in file order.
