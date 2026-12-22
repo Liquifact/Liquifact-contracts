@@ -44,8 +44,30 @@ fn test_fund_i128_max_rejected() {
 fn test_fund_exact_max_invoice_amount_accepted() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
+    let sac = install_stellar_asset_token(&env);
+    let treasury = Address::generate(&env);
+    client.init(
+        &admin,
+        &String::from_str(&env, "FUNDMAX"),
+        &sme,
+        &TARGET,
+        &800i64,
+        &0u64,
+        &sac.id,
+        &None,
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None::<i64>,
+    );
     let investor = Address::generate(&env);
-    default_init(&client, &env, &admin, &sme);
+    sac.stellar.mint(&investor, &crate::MAX_INVOICE_AMOUNT);
     let funded = client.fund(&investor, &crate::MAX_INVOICE_AMOUNT);
     assert_eq!(funded.funded_amount, crate::MAX_INVOICE_AMOUNT);
     assert_eq!(funded.status, 1);
@@ -126,6 +148,7 @@ fn test_fund_batch_too_large_rejected() {
         &None,
         &None,
         &None,
+        &None,
         &None::<i64>,
     );
     let mut entries: SorobanVec<(Address, i128)> = SorobanVec::new(&env);
@@ -184,8 +207,8 @@ fn test_fund_batch_entry_below_floor_rejected() {
         &None,
         &tre,
         &None,
-        &None,
         &Some(5_000i128),
+        &None,
         &None,
         &None,
         &None,

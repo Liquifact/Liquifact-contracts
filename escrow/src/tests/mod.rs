@@ -91,6 +91,7 @@ mod fees;
 mod fees_boundary_tests;
 mod fee_split_proptest;
 mod funding;
+mod funding_boundary_tests;
 mod funding_events;
 mod init;
 // `integration` (integration.rs) is disabled: it was written against a contract
