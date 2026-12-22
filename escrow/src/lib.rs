@@ -422,6 +422,9 @@ pub const MIN_ADMIN_PROPOSAL_VALIDITY_SECS: u64 = 3_600;
 /// Maximum explicit validity window for an admin proposal (30 days).
 pub const MAX_ADMIN_PROPOSAL_VALIDITY_SECS: u64 = 2_592_000;
 
+/// Maximum callback lifetime in seconds; storage rent is configured separately in ledgers.
+pub const CALLBACK_TTL_SECS: u64 = 24 * 60 * 60;
+
 /// Minimum instance storage TTL extension horizon for time-sensitive escrow entries.
 ///
 /// `bump_ttl` extends instance-storage entries to avoid rent/archival edge cases when
@@ -1138,6 +1141,10 @@ pub enum EscrowError {
     /// [`LiquifactEscrow::expire_funding`] called while the funding deadline is unset or has
     /// not yet passed (`now <= deadline`).
     FundingNotExpired = 318,
+    /// The registered callback has reached its timestamp expiry.
+    CallbackExpired = 319,
+    /// The callback invocation nonce cannot be incremented.
+    CallbackNonceOverflow = 320,
 }
 
 #[inline(always)]
@@ -3100,6 +3107,16 @@ pub struct CallbackRegisteredEvent {
     pub origin: Address,
     pub nonce: u64,
     pub phase: u32,
+}
+
+/// Emitted when the admin removes a pending callback.
+#[contractevent]
+pub struct CallbackCancelledEvent {
+    #[topic]
+    pub name: Symbol,
+    #[topic]
+    pub invoice_id: Symbol,
+    pub nonce: u64,
 }
 
 /// Emitted when a cross-contract callback is successfully executed and consumed.
@@ -11363,8 +11380,8 @@ impl LiquifactEscrow {
 
     /// Register a pending cross-contract callback with an authorized origin contract and expected phase.
     ///
-    /// Allocates the next monotonic invocation nonce, stores the [`CallbackContext`] in instance
-    /// storage, and emits [`CallbackRegisteredEvent`].
+    /// Allocates the next monotonic invocation nonce, stores the [`CallbackContext`] in persistent
+    /// storage with the configured ledger TTL, and emits [`CallbackRegisteredEvent`].
     ///
     /// # Authorization
     /// Requires the signature of the current [`InvoiceEscrow::admin`].
@@ -11372,6 +11389,7 @@ impl LiquifactEscrow {
     /// # Errors
     /// - [`EscrowError::EscrowNotInitialized`] if escrow storage is missing.
     /// - [`EscrowError::CallbackAfterCancellation`] if the escrow status is 4 (cancelled).
+    /// - [`EscrowError::CallbackNonceOverflow`] if the nonce counter is exhausted.
     ///
     /// # Returns
     /// The allocated unique invocation nonce (`u64`).
@@ -11391,7 +11409,7 @@ impl LiquifactEscrow {
             .unwrap_or(0);
         let next_nonce = current_nonce
             .checked_add(1)
-            .unwrap_or_else(|| fail(&env, EscrowError::FundedAmountOverflow));
+            .unwrap_or_else(|| fail(&env, EscrowError::CallbackNonceOverflow));
 
         env.storage()
             .instance()
@@ -11406,9 +11424,10 @@ impl LiquifactEscrow {
             consumed: false,
         };
 
-        env.storage()
-            .instance()
-            .set(&DataKey::CallbackContext(next_nonce), &context);
+        let key = DataKey::CallbackContext(next_nonce);
+        env.storage().persistent().set(&key, &context);
+        let ttl = Self::get_storage_limit(env.clone());
+        env.storage().persistent().extend_ttl(&key, ttl, ttl);
 
         CallbackRegisteredEvent {
             name: symbol_short!("cb_reg"),
@@ -11442,6 +11461,7 @@ impl LiquifactEscrow {
     /// - [`EscrowError::CallbackAfterCancellation`] if escrow is cancelled (status 4).
     /// - [`EscrowError::CallbackNotFound`] if no context exists for `nonce`.
     /// - [`EscrowError::CallbackReplayed`] if the callback has already been consumed.
+    /// - [`EscrowError::CallbackExpired`] at or after `created_at + CALLBACK_TTL_SECS`.
     /// - [`EscrowError::CallbackWrongOrigin`] if caller `origin` does not match the registered origin.
     /// - [`EscrowError::CallbackWrongNonce`] if `nonce` does not match the stored context nonce.
     /// - [`EscrowError::CallbackWrongPhase`] if `phase` does not match the expected phase.
@@ -11459,13 +11479,19 @@ impl LiquifactEscrow {
 
         origin.require_auth();
 
-        let mut context: CallbackContext = env
-            .storage()
-            .instance()
-            .get(&DataKey::CallbackContext(nonce))
+        let mut context = Self::get_callback(env.clone(), nonce)
             .unwrap_or_else(|| fail(&env, EscrowError::CallbackNotFound));
 
         ensure(&env, !context.consumed, EscrowError::CallbackReplayed);
+        // Subtraction avoids overflowing a deadline near u64::MAX. A future
+        // created_at is invalid too; do not let it bypass expiry.
+        let live = env
+            .ledger()
+            .timestamp()
+            .checked_sub(context.created_at)
+            .map(|age| age < CALLBACK_TTL_SECS)
+            .unwrap_or(false);
+        ensure(&env, live, EscrowError::CallbackExpired);
 
         ensure(
             &env,
@@ -11487,7 +11513,7 @@ impl LiquifactEscrow {
 
         context.consumed = true;
         env.storage()
-            .instance()
+            .persistent()
             .set(&DataKey::CallbackContext(nonce), &context);
 
         CallbackExecutedEvent {
@@ -11502,12 +11528,24 @@ impl LiquifactEscrow {
         context
     }
 
-    /// Read-only view returning the registered callback context for a given invocation `nonce`.
-    /// Returns `None` if no callback was registered with this nonce.
+    /// View returning the registered callback context for a given invocation `nonce`.
+    /// Lazily migrates legacy instance entries. Returns `None` for absent or cancelled entries.
+    /// Expired/consumed records remain readable while their persistent entry is live.
     pub fn get_callback(env: Env, nonce: u64) -> Option<CallbackContext> {
-        env.storage()
-            .instance()
-            .get(&DataKey::CallbackContext(nonce))
+        let key = DataKey::CallbackContext(nonce);
+        if let Some(context) = env.storage().persistent().get::<_, CallbackContext>(&key) {
+            return Some(context);
+        }
+        // Preserve pre-upgrade registrations (including consumed replay guards)
+        // without allocating an unbounded migration loop over the nonce counter.
+        let context: Option<CallbackContext> = env.storage().instance().get(&key);
+        if let Some(ref value) = context {
+            env.storage().persistent().set(&key, value);
+            let ttl = Self::get_storage_limit(env.clone());
+            env.storage().persistent().extend_ttl(&key, ttl, ttl);
+            env.storage().instance().remove(&key);
+        }
+        context
     }
 
     /// Read-only view returning the current callback invocation nonce counter.
@@ -11519,14 +11557,31 @@ impl LiquifactEscrow {
             .unwrap_or(0)
     }
 
-    /// Read-only view returning whether the callback for `nonce` has been consumed.
+    /// View returning whether the callback for `nonce` has been consumed.
+    /// Lazily migrates legacy entries as described in [`Self::get_callback`].
     /// Returns `false` if the callback is unconsumed or does not exist.
     pub fn is_callback_consumed(env: Env, nonce: u64) -> bool {
-        let context: Option<CallbackContext> = env
-            .storage()
-            .instance()
-            .get(&DataKey::CallbackContext(nonce));
+        let context = Self::get_callback(env, nonce);
         context.map(|c| c.consumed).unwrap_or(false)
+    }
+
+    /// Remove a pending callback, including one that has expired or whose escrow is cancelled.
+    /// Requires the current admin. Missing entries fail with `CallbackNotFound`;
+    /// consumed entries fail with `CallbackReplayed` to retain the replay record.
+    pub fn cancel_callback(env: Env, nonce: u64) {
+        let escrow = Self::load_escrow_require_admin(&env);
+        let context = Self::get_callback(env.clone(), nonce)
+            .unwrap_or_else(|| fail(&env, EscrowError::CallbackNotFound));
+        ensure(&env, !context.consumed, EscrowError::CallbackReplayed);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::CallbackContext(nonce));
+        CallbackCancelledEvent {
+            name: symbol_short!("cb_cancel"),
+            invoice_id: escrow.invoice_id,
+            nonce,
+        }
+        .publish(&env);
     }
 }
 

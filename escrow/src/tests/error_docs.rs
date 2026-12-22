@@ -261,6 +261,8 @@ escrow_error_table! {
     FundingProgressArithmeticOverflow = 316,
     ZeroContributionAmount = 317,
     FundingNotExpired = 318,
+    CallbackExpired = 319,
+    CallbackNonceOverflow = 320,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
 }
