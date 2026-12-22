@@ -1059,37 +1059,47 @@ fn test_sweep_rejects_amount_above_dust_cap() {
     client.claim_investor_payout(&investor);
 }
 
-// Body calls claim_investor_payout for a stranger (panics); no #[should_panic].
-#[ignore = "body tests non-participant claim, not dust sweep capping; panics without #[should_panic]"]
+/// `sweep_terminal_dust` must cap the swept amount at the contract's funding-token balance.
+///
+/// Scenario: a real SAC-backed escrow is funded to target and withdrawn, so
+/// `status == 3` (terminal) and the contract's token balance is zero. A small
+/// known residue is then minted straight to the escrow contract. The sweep
+/// request exceeds that residue but stays within [`MAX_DUST_SWEEP_AMOUNT`], so
+/// `amount.min(balance)` must clamp the transfer to the residue: the returned
+/// swept amount equals the residue, the contract balance drops to zero, and the
+/// treasury balance grows by exactly the residue.
 #[test]
 fn test_sweep_caps_at_contract_balance() {
     let env = Env::default();
-    let (client, admin, sme) = setup(&env);
+    let (client, token, contract_id, treasury) = setup_claim_env(&env, "SW006", TARGET, 800i64);
+
+    // Fund to target with a real SAC token, then withdraw: the SME payout drains
+    // the contract balance and leaves the escrow in terminal status 3.
     let investor = Address::generate(&env);
-    let stranger = Address::generate(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "SW006"),
-        &sme,
-        &1_000i128,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
-    );
-    client.fund(&investor, &1_000i128);
-    client.settle();
-    client.claim_investor_payout(&stranger); // must panic — no contribution
+    token.stellar.mint(&investor, &TARGET);
+    client.fund(&investor, &TARGET);
+    client.withdraw();
+    assert_eq!(client.get_escrow().status, 3u32);
+
+    // Terminal residue: mint a small known amount straight to the escrow contract.
+    let residue: i128 = 25;
+    token.stellar.mint(&contract_id, &residue);
+
+    // Request more than the balance, but within the MAX_DUST_SWEEP_AMOUNT cap.
+    let requested = residue + 1_000;
+    assert!(requested > residue);
+    assert!(requested <= MAX_DUST_SWEEP_AMOUNT);
+
+    // Balances before the sweep.
+    assert_eq!(token.token.balance(&contract_id), residue);
+    assert_eq!(token.token.balance(&treasury), 0);
+
+    let swept = client.sweep_terminal_dust(&requested);
+
+    // Only the residue may move, regardless of the larger requested amount.
+    assert_eq!(swept, residue);
+    assert_eq!(token.token.balance(&contract_id), 0);
+    assert_eq!(token.token.balance(&treasury), residue);
 }
 
 // Uses `token.stellar`/`escrow_id` not in scope (setup/default_init pattern).
