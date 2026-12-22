@@ -190,6 +190,7 @@ Codes raised by `fund`, `fund_with_commitment`, `fund_with_reference`, `fund_bat
 | `CommitmentLockExceedsMaturity` | 111 | `now + committed_lock_secs` would fall after the escrow maturity. |
 | `FundingDeadlinePassed` | 164 | The funding deadline has passed: `fund` after the deadline, `init` with a deadline not in the future, or `extend_funding_deadline` after the current deadline. |
 | `ContributionReadBatchTooLarge` | 203 | `get_contributions` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
+| `ClaimStatusReadBatchTooLarge` | 319 | `get_investor_claim_statuses` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
 | `PausedBlocksFunding` | 210 | The operational pause (funding scope) is active when funding or calling `partial_settle`. |
 | `FundedAmountExceedsSafeEnvelope` | 268 | The resulting `funded_amount` would exceed `MAX_INVOICE_AMOUNT`. |
 | `YieldWeightOverflow` | 283 | Checked arithmetic on the yield-weighted principal overflowed or went negative (`fund`, `unfund`, settlement pool aggregation). |
