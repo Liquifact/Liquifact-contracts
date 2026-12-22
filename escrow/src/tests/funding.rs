@@ -3350,7 +3350,6 @@ fn test_cancel_funding_preserves_funded_amount() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_sweep_terminal_dust_allowed_in_cancelled_state() {
     let env = Env::default();
 
@@ -3360,23 +3359,29 @@ fn test_sweep_terminal_dust_allowed_in_cancelled_state() {
 
     let (token, treasury) = init_with_token(&env, &client, &admin, &sme);
 
-    let contract_id = client.address.clone();
+    let fund_amount = TARGET / 2;
 
-    // Mint slightly more than the investor contributes to leave dust
+    token.stellar.mint(&investor, &fund_amount);
 
-    token.stellar.mint(&investor, &(TARGET / 2 + 1));
-
-    client.fund(&investor, &(TARGET / 2));
+    client.fund(&investor, &fund_amount);
 
     client.cancel_funding();
 
+    // Simulate stray dust arriving at the contract after funding.
+
+    token.stellar.mint(&client.address, &1i128);
+
     client.refund(&investor);
 
-    // 1 unit of dust remains in the contract
+    // Cancelled-state liability floor: outstanding = funded_amount - distributed_principal.
+    // Refunding the sole investor makes distributed_principal == funded_amount, so the
+    // outstanding principal is 0 and the 1-unit dust is sweepable.
 
     let swept = client.sweep_terminal_dust(&1i128);
 
     assert_eq!(swept, 1i128);
+
+    assert_eq!(client.get_distributed_principal(), fund_amount);
 
     assert_eq!(token.token.balance(&treasury), 1i128);
 }
@@ -5751,7 +5756,6 @@ fn test_update_funding_target_settled_rejected() {
 /// emits `fund_tgt` with the correct old/new values.
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_update_funding_target_raise_stays_open_emits_event() {
     use crate::FundingTargetUpdated;
 
@@ -5773,7 +5777,7 @@ fn test_update_funding_target_raise_stays_open_emits_event() {
         &admin,
         &soroban_sdk::String::from_str(&env, "UFT002"),
         &sme,
-        &10_000i128,
+        &20_000i128,
         &800i64,
         &0u64,
         &tok,
@@ -5791,6 +5795,13 @@ fn test_update_funding_target_raise_stays_open_emits_event() {
     );
 
     client.fund(&Address::generate(&env), &3_000i128);
+
+    // Lower the target first: `funding_target` starts at `amount` (20_000) and an
+    // update may never exceed it, so a later raise is only possible from below.
+
+    client.update_funding_target(&10_000i128);
+
+    let _ = env.events().all();
 
     let result = client.update_funding_target(&20_000i128);
 
@@ -5825,7 +5836,6 @@ fn test_update_funding_target_raise_stays_open_emits_event() {
 /// `fund_tgt` event still fires.
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_update_funding_target_exact_funded_amount_promotes_to_funded() {
     use crate::FundingTargetUpdated;
 
@@ -5904,20 +5914,35 @@ fn test_update_funding_target_exact_funded_amount_promotes_to_funded() {
 
     assert_eq!(snap.closed_at_ledger_sequence, 42u32);
 
-    // Event still carries old/new target values.
+    // Promotion emits FundingStateChanged (0 -> 1) followed by FundingTargetUpdated
+    // carrying the old/new target values.
+
+    let invoice_id = client.get_escrow().invoice_id;
 
     assert_eq!(
         events,
-        std::vec![FundingTargetUpdated {
-            name: soroban_sdk::symbol_short!("fund_tgt"),
+        std::vec![
+            FundingStateChanged {
+                name: soroban_sdk::Symbol::new(&env, "fund_st_ch"),
 
-            invoice_id: client.get_escrow().invoice_id,
+                invoice_id: invoice_id.clone(),
 
-            old_target: 10_000i128,
+                old_status: 0u32,
 
-            new_target: 7_000i128,
-        }
-        .to_xdr(&env, &contract_id)]
+                new_status: 1u32,
+            }
+            .to_xdr(&env, &contract_id),
+            FundingTargetUpdated {
+                name: soroban_sdk::symbol_short!("fund_tgt"),
+
+                invoice_id,
+
+                old_target: 10_000i128,
+
+                new_target: 7_000i128,
+            }
+            .to_xdr(&env, &contract_id),
+        ]
     );
 }
 
