@@ -1332,23 +1332,25 @@ fn read_view_has_maturity_lock() {
     assert!(client2.has_maturity_lock());
 }
 
-/// get_funding_close_snapshot returns None until funded, then the captured snapshot.
+/// get_funding_close_snapshot returns None until funded, then the captured snapshot
+/// remains fixed across later settle/withdraw transitions.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn read_view_funding_close_snapshot_lifecycle() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admin, sme) = setup(&env);
-    let (funding_token, treasury) = free_addresses(&env);
+    let token = install_stellar_asset_token(&env);
+    let treasury = Address::generate(&env);
+    let investor = Address::generate(&env);
 
     client.init(
         &admin,
         &soroban_sdk::String::from_str(&env, "SNAP_TST"),
         &sme,
         &100,
-        &100,
         &0,
-        &funding_token,
+        &0,
+        &token.id,
         &None,
         &treasury,
         &None,
@@ -1360,16 +1362,61 @@ fn read_view_funding_close_snapshot_lifecycle() {
         &None,
         &None,
     &None::<i64>,); // Before any funding: no snapshot
-    assert!(client.get_funding_close_snapshot().is_none());
+    assert_eq!(client.get_funding_close_snapshot(), None);
 
-    // Fund to target ÔåÆ snapshot created
-    let investor = soroban_sdk::Address::generate(&env);
-    client.fund(&investor, &100);
-    let snap = client.get_funding_close_snapshot();
-    assert!(snap.is_some());
-    let snap = snap.unwrap();
+    // Partial funding: still before funding close, so no snapshot yet.
+    token.stellar.mint(&investor, &100);
+    client.fund(&investor, &40);
+    assert_eq!(client.get_funding_close_snapshot(), None);
+
+    // Crossing the target creates the snapshot with the close ledger coordinates.
+    env.ledger().set_timestamp(12_345);
+    env.ledger().set_sequence_number(42);
+    client.fund(&investor, &60);
+    let snap = client
+        .get_funding_close_snapshot()
+        .expect("snapshot must exist after funding closes");
     assert_eq!(snap.total_principal, 100);
     assert_eq!(snap.funding_target, 100);
+    assert_eq!(snap.closed_at_ledger_timestamp, 12_345);
+    assert_eq!(snap.closed_at_ledger_sequence, 42);
+
+    // Settling must not alter the captured snapshot.
+    client.settle();
+    assert_eq!(client.get_funding_close_snapshot(), Some(snap));
+
+    // A separate escrow verifies the withdraw path preserves the snapshot too.
+    let withdraw_client = deploy(&env);
+    let withdraw_investor = Address::generate(&env);
+    withdraw_client.init(
+        &admin,
+        &soroban_sdk::String::from_str(&env, "SNAP_WDR"),
+        &sme,
+        &100,
+        &0,
+        &0,
+        &token.id,
+        &None,
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+    &None::<i64>,);
+    token.stellar.mint(&withdraw_investor, &100);
+    withdraw_client.fund(&withdraw_investor, &100);
+    let snap_before_withdraw = withdraw_client
+        .get_funding_close_snapshot()
+        .expect("snapshot must exist after funding closes");
+    withdraw_client.withdraw();
+    assert_eq!(
+        withdraw_client.get_funding_close_snapshot(),
+        Some(snap_before_withdraw)
+    );
 }
 
 /// Attestation views return correct defaults and update after mutations.
@@ -1892,49 +1939,6 @@ fn test_sme_collateral_empty_asset_rejected() {
     &None::<i64>,);
     let empty_asset = soroban_sdk::Symbol::new(&env, "");
     client.record_sme_collateral_commitment(&empty_asset, &5000);
-}
-
-#[test]
-#[should_panic]
-#[ignore = "upstream latent: escrow API/test drift"]
-fn test_sme_collateral_stale_timestamp_rejected() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admin, sme) = setup(&env);
-    let (token, treasury) = free_addresses(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "T"),
-        &sme,
-        &100,
-        &10,
-        &10,
-        &token,
-        &None,
-        &treasury,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-    &None::<i64>,);
-
-    let asset = soroban_sdk::Symbol::new(&env, "GOLD");
-
-    // Record at a known higher timestamp so we can move backward.
-    env.ledger().set_timestamp(5000);
-    client.record_sme_collateral_commitment(&asset, &5000);
-
-    // Simulate stale replay: move ledger timestamp backward
-    env.ledger().set_timestamp(100);
-
-    assert_contract_error(
-        client.try_record_sme_collateral_commitment(&asset, &7000),
-        EscrowError::CollateralTimestampBackwards,
-    );
 }
 
 #[test]
@@ -3466,22 +3470,22 @@ fn test_collateral_replacement_overwrites_stored_value_and_emits_prior_amount() 
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_collateral_backwards_timestamp_rejected() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
     init_for_collateral(&env, &client, &admin, &sme, "COLT004");
 
-    // Set a known positive timestamp for the first record
-    env.ledger().set_timestamp(200);
+    // Record at a known higher timestamp so we can move the ledger backwards.
+    env.ledger().set_timestamp(5000);
 
     let asset = soroban_sdk::Symbol::new(&env, "GOLD");
-    client.record_sme_collateral_commitment(&asset, &100i128);
+    let first = client.record_sme_collateral_commitment(&asset, &5000i128);
+    assert_eq!(first.recorded_at, 5000);
 
-    // Roll ledger backwards ÔÇö replacement must be rejected.
-    env.ledger().set_timestamp(env.ledger().timestamp().saturating_sub(1));
+    // Move ledger backwards — replacement must be rejected.
+    env.ledger().set_timestamp(100);
     assert_contract_error(
-        client.try_record_sme_collateral_commitment(&asset, &200i128),
+        client.try_record_sme_collateral_commitment(&asset, &7000i128),
         EscrowError::CollateralTimestampBackwards,
     );
 
@@ -3489,7 +3493,8 @@ fn test_collateral_backwards_timestamp_rejected() {
     let stored = client
         .get_sme_collateral_commitment()
         .expect("original commitment must survive rejected replacement");
-    assert_eq!(stored.amount, 100i128);
+    assert_eq!(stored.amount, 5000i128);
+    assert_eq!(stored.recorded_at, 5000);
 }
 
 #[test]
