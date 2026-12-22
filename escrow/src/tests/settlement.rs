@@ -810,23 +810,21 @@ fn settle_on_withdrawn_escrow_panics() {
 }
 
 /// `sweep_terminal_dust` must reject open/funded escrows before terminal state.
-// HostError wraps contract panic; expected substring not matched in outer message.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic(expected = "dust sweep only in terminal states (settled, withdrawn, or cancelled)")]
 fn sweep_terminal_dust_before_terminal_state_panics() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
     default_init(&client, &env, &admin, &sme);
-    let investor = settle_escrow(&client, &env);
 
-    client.claim_investor_payout(&investor);
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
+    );
 
-    let contract_events = env.events().all();
-    let events = contract_events.events();
-    assert!(
-        !events.is_empty(),
-        "claim must emit InvestorPayoutClaimed event"
+    fund_to_target(&client, &env);
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
     );
 }
 
@@ -960,38 +958,16 @@ fn test_sweep_terminal_dust_after_withdraw_and_ledger_tick() {
     assert_eq!(swept, 333i128);
 }
 
-// HostError wraps contract panic; expected substring not matched.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic]
 fn test_sweep_rejected_when_open() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    let investor = Address::generate(&env);
-    client.init(
-        &admin,
-        &String::from_str(&env, "SW003"),
-        &sme,
-        &TARGET,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
+    default_init(&client, &env, &admin, &sme);
+
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
     );
-    client.fund(&investor, &1_000i128);
-    client.settle();
-    client.claim_investor_payout(&investor);
-    assert!(client.is_investor_claimed(&investor));
 }
 
 #[test]
@@ -1026,37 +1002,16 @@ fn test_sweep_blocked_under_legal_hold() {
     client.sweep_terminal_dust(&1i128);
 }
 
-// HostError wraps contract panic; expected substring not matched.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic]
 fn test_sweep_rejects_amount_above_dust_cap() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    let investor = Address::generate(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "SW005"),
-        &sme,
-        &TARGET,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
+    default_init(&client, &env, &admin, &sme);
+
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&(MAX_DUST_SWEEP_AMOUNT + 1)),
+        EscrowError::SweepAmountExceedsMax,
     );
-    client.fund(&investor, &1_000i128);
-    // status == 1 (funded), not settled — must panic
-    client.claim_investor_payout(&investor);
 }
 
 // Body calls claim_investor_payout for a stranger (panics); no #[should_panic].
