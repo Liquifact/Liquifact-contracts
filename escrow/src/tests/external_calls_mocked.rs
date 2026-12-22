@@ -657,17 +657,44 @@ fn test_inbound_hook_token_recipient_decreases_rejected() {
 }
 
 #[test]
-#[should_panic]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_inbound_rebasing_token_sender_increases_rejected() {
     let env = Env::default();
     env.mock_all_auths();
+    let (client, admin, sme) = setup(&env);
     let rebase_token_id = env.register(RebasingToken, ());
     let investor = Address::generate(&env);
-    let escrow = deploy_id(&env);
-    mint_rebasing_token(&env, &rebase_token_id, &investor, 1000i128);
-    // Sender ends with extra tokens -> SenderBalanceDeltaMismatch
-    transfer_into_escrow_with_balance_checks(&env, &rebase_token_id, &investor, &escrow, 1000i128);
+    let treasury = Address::generate(&env);
+    let amount = 1_000i128;
+    mint_rebasing_token(&env, &rebase_token_id, &investor, amount);
+
+    client.init(
+        &admin,
+        &soroban_sdk::String::from_str(&env, "INV-REB"),
+        &sme,
+        &amount,
+        &0i64,
+        &0u64,
+        &rebase_token_id,
+        &None,
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None::<i64>,
+    );
+
+    let res = client.try_fund(&investor, &amount);
+    super::assert_contract_error(res, crate::EscrowError::SenderBalanceDeltaMismatch);
+
+    let escrow = client.get_escrow();
+    assert_eq!(escrow.funded_amount, 0);
+    assert_eq!(escrow.status, 0);
+    assert_eq!(client.get_contribution(&investor), 0);
 }
 
 #[test]
