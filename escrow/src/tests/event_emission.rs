@@ -552,6 +552,24 @@ fn call_append_attestation(_env: &Env, h: &mut Harness<'_>) {
     h.client.append_attestation_digest(&h.digest.clone());
 }
 
+fn call_append_attestations(env: &Env, h: &mut Harness<'_>) {
+    h.client
+        .append_attestation_digests(&vec![env, h.digest.clone(), h.digest2.clone()]);
+}
+
+fn call_set_attestation_limit(_env: &Env, h: &mut Harness<'_>) {
+    h.client
+        .set_attestation_limit(&crate::MIN_ATTESTATION_LIMIT);
+}
+
+fn call_set_investors_frozen(env: &Env, h: &mut Harness<'_>) {
+    h.client.set_investors_frozen(
+        &vec![env, h.investor.clone(), h.investor2.clone()],
+        &true,
+        &7,
+    );
+}
+
 fn call_append_attestation_as(_env: &Env, h: &mut Harness<'_>) {
     h.client
         .append_attestation_digest_as(&h.other.clone(), &h.digest2.clone());
@@ -983,6 +1001,13 @@ const CASES: &[Case] = &[
     },
     Case {
         group: "allowlist",
+        entrypoint: "set_investors_frozen",
+        topic: "inv_frz",
+        setup: setup_plain,
+        call: call_set_investors_frozen,
+    },
+    Case {
+        group: "allowlist",
         entrypoint: "set_investor_allowlist_expiry",
         topic: "al_exp",
         setup: setup_plain,
@@ -1030,6 +1055,20 @@ const CASES: &[Case] = &[
         topic: "att_app",
         setup: setup_attestor,
         call: call_append_attestation_as,
+    },
+    Case {
+        group: "attestation",
+        entrypoint: "append_attestation_digests",
+        topic: "att_app",
+        setup: setup_plain,
+        call: call_append_attestations,
+    },
+    Case {
+        group: "attestation",
+        entrypoint: "set_attestation_limit",
+        topic: "att_lim",
+        setup: setup_plain,
+        call: call_set_attestation_limit,
     },
     Case {
         group: "attestation",
@@ -1266,6 +1305,14 @@ const VIEW: &str = "pure view/getter: no storage writes and no indexer-visible t
 const MOCK: &str = "test-only DefaultMockToken helper contract, not a LiquifactEscrow entrypoint";
 
 const EXEMPT: &[(&str, &str)] = &[
+    ("get_attestation_config", VIEW),
+    ("get_collateral_version", VIEW),
+    ("get_attestation_limit", VIEW),
+    ("get_claim_progress", VIEW),
+    ("get_funding_progress_bps", VIEW),
+    ("get_investor_share_bps", VIEW),
+    ("get_pause_remaining_secs", VIEW),
+    ("get_yield_tier_config", VIEW),
     ("get_active_fee_schedule", VIEW),
     ("get_pending_fee_schedule", VIEW),
     ("get_previous_fee_schedule", VIEW),
@@ -1377,6 +1424,17 @@ const EXEMPT: &[(&str, &str)] = &[
 /// Hand-maintained inventory of `pub fn`s in `escrow/src/lib.rs`. Adding a new
 /// public function without updating this list fails `all_pub_fns_are_hand_maintained`.
 const ALL_PUB_FNS: &[&str] = &[
+    "append_attestation_digests",
+    "get_attestation_config",
+    "get_collateral_version",
+    "get_attestation_limit",
+    "get_claim_progress",
+    "get_funding_progress_bps",
+    "get_investor_share_bps",
+    "get_pause_remaining_secs",
+    "get_yield_tier_config",
+    "set_attestation_limit",
+    "set_investors_frozen",
     "submit_fee_schedule",
     "activate_fee_schedule",
     "cancel_pending_fee_schedule",
