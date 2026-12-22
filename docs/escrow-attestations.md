@@ -611,7 +611,7 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 
 | Test | What it proves |
 |---|---|
-| `test_bind_primary_hash_stores_and_reads` | Happy path: bind succeeds, getter returns digest |
+| `test_bind_primary_hash_stores_and_reads` | Happy path: bind succeeds, getter returns digest, `att_bind` is emitted, and a second bind returns `PrimaryAttestationAlreadyBound` (50) leaving the hash intact |
 | `test_get_primary_hash_none_before_bind` | Getter returns `None` before any bind |
 | `test_bind_primary_hash_same_digest_panics` | Second bind (same digest) panics |
 | `test_bind_primary_hash_different_digest_panics` | Second bind (different digest) panics |
@@ -717,6 +717,8 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 | `test_read_limit_zero_typed_error` | `limit == 0` returns `AttestationReadLimitZero` (57) |
 | `test_read_limit_too_large_typed_error` | `limit > MAX_ATTESTATION_READ_PAGE` returns `AttestationReadLimitTooLarge` (58) |
 | `test_read_limit_exact_max_accepted` | Boundary: `limit == MAX_ATTESTATION_READ_PAGE` is applied exactly |
+| `test_revoked_digests_view_caps_limit` | Boundary pair: `limit == MAX` returns a full page of revoked entries, `MAX + 1` returns `AttestationReadLimitTooLarge` (58) — never silently clamped |
+| `test_revoked_digests_view_large_limit_caps_to_max_page` | Oversize limit returns `AttestationReadLimitTooLarge` (58) rather than a truncated page |
 | `test_read_start_at_log_len_returns_empty` | Boundary: `start == log.len()` returns empty page |
 | `test_read_start_beyond_log_len_returns_empty` | Boundary: `start > log.len()` returns empty page |
 | `test_read_start_u32_max_returns_empty` | Boundary: `start == u32::MAX` returns empty page |
