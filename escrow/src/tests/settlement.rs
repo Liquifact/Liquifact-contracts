@@ -1453,7 +1453,6 @@ fn test_claim_marker_all_investors_independent() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn investor_contribution_readable_after_withdraw() {
     let env = Env::default();
     let (client, token, _contract_id, _treasury) =
@@ -1474,7 +1473,6 @@ fn investor_contribution_readable_after_withdraw() {
 
 /// Multiple investors — each contribution is preserved after `withdraw`.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn multi_investor_contributions_preserved_after_withdraw() {
     let env = Env::default();
     let (client, token, _contract_id, _treasury) =
@@ -1492,6 +1490,15 @@ fn multi_investor_contributions_preserved_after_withdraw() {
 
     assert_eq!(client.get_contribution(&inv_a), half);
     assert_eq!(client.get_contribution(&inv_b), TARGET - half);
+
+    let mut investors = SorobanVec::new(&env);
+    investors.push_back(inv_a.clone());
+    investors.push_back(inv_b.clone());
+    let batch = client.get_contributions(&investors);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.get(0).unwrap(), half);
+    assert_eq!(batch.get(1).unwrap(), TARGET - half);
+
     assert_eq!(client.get_escrow().status, 3u32);
 }
 

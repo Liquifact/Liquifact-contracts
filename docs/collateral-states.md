@@ -65,7 +65,7 @@ and clear freely (subject to the pre-existing validation guards).
 |---|---|---|---|---|---|
 | `record_sme_collateral_commitment` (line 3795) | NoPledge, Pledged | Pledged | SME (`require_auth`) | `amount > 0` | `CollateralAmountNotPositive` (60) |
 | | | | | `asset != ""` | `CollateralAssetEmpty` (61) |
-| | | | | `amount <= get_collateral_limit()` | `CollateralLimitExceeded` (64) |
+| | | | | `amount <= get_collateral_limit()` | `CollateralLimitExceeded` (319) |
 | | | | | if replacing: `recorded_at >= prior.recorded_at` | `CollateralTimestampBackwards` (62) |
 | | | | | no legal hold active | `LegalHoldBlocksCollateralChange` (304) |
 | | | | | if `funded_amount > 0` and replacing: `asset == prior.asset` | `CollateralAssetChangeAfterFunding` (305) |
@@ -78,8 +78,8 @@ and clear freely (subject to the pre-existing validation guards).
 | | | | | no legal hold active | `LegalHoldBlocksCollateralChange` (304) |
 | | | | | if `funded_amount > 0` and replacing: `first_asset == prior.asset` | `CollateralAssetChangeAfterFunding` (305) |
 | | | | | if `funded_amount > 0` and replacing: `last_amount >= prior.amount` | `CollateralDecreaseAfterFunding` (306) |
-| `set_collateral_limit` (line 3396) | — (orthogonal) | — (updates config) | Admin (`require_auth`) | `new_limit > 0` | `CollateralLimitNotPositive` (63) |
-| | | | | `new_limit <= MAX_INVOICE_AMOUNT` | `CollateralLimitExceedsMax` (65) |
+| `set_collateral_limit` (line 3396) | — (orthogonal) | — (updates config) | Admin (`require_auth`) | `new_limit > 0` | `CollateralLimitNotPositive` (320) |
+| | | | | `new_limit <= MAX_INVOICE_AMOUNT` | `CollateralLimitExceedsMax` (321) |
 
 All read-only entrypoints (`get_sme_collateral_commitment` line 3351, `get_collateral_limit` line 3360, `get_collateral_config` line 3370, `get_collateral_records` line 3425) have no state transition effect and require no authorisation.
 

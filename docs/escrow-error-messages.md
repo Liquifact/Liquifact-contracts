@@ -156,6 +156,9 @@ Codes raised by the SME collateral commitment entrypoints.
 | `CollateralAssetChangeAfterFunding` | 305 | A collateral record tried to change the asset after funding began. |
 | `CollateralDecreaseAfterFunding` | 306 | A collateral record tried to decrease the amount after funding began. |
 | `CollateralBatchMixedAssets` | 307 | `batch_record_collateral` entries reference different assets. |
+| `CollateralLimitExceeded` | 319 | `record_sme_collateral_commitment` or `batch_record_collateral` received an amount above the configured collateral limit. |
+| `CollateralLimitNotPositive` | 320 | `set_collateral_limit` received a limit `<= 0`. |
+| `CollateralLimitExceedsMax` | 321 | `set_collateral_limit` received a limit above `MAX_INVOICE_AMOUNT`. |
 
 ## Allowlist & Investor Batch Errors
 
@@ -190,6 +193,7 @@ Codes raised by `fund`, `fund_with_commitment`, `fund_with_reference`, `fund_bat
 | `CommitmentLockExceedsMaturity` | 111 | `now + committed_lock_secs` would fall after the escrow maturity. |
 | `FundingDeadlinePassed` | 164 | The funding deadline has passed: `fund` after the deadline, `init` with a deadline not in the future, or `extend_funding_deadline` after the current deadline. |
 | `ContributionReadBatchTooLarge` | 203 | `get_contributions` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
+| `ClaimStatusReadBatchTooLarge` | 281 | `get_investor_claim_statuses` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
 | `PausedBlocksFunding` | 210 | The operational pause (funding scope) is active when funding or calling `partial_settle`. |
 | `FundedAmountExceedsSafeEnvelope` | 268 | The resulting `funded_amount` would exceed `MAX_INVOICE_AMOUNT`. |
 | `YieldWeightOverflow` | 283 | Checked arithmetic on the yield-weighted principal overflowed or went negative (`fund`, `unfund`, settlement pool aggregation). |

@@ -263,6 +263,9 @@ escrow_error_table! {
     FundingNotExpired = 318,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
+    CollateralLimitExceeded = 319,
+    CollateralLimitNotPositive = 320,
+    CollateralLimitExceedsMax = 321,
     LegalHoldClearPending = 319,
     LegalHoldClearDelayOutOfRange = 320,
 }
