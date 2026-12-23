@@ -266,6 +266,8 @@ escrow_error_table! {
     CollateralLimitExceeded = 319,
     CollateralLimitNotPositive = 320,
     CollateralLimitExceedsMax = 321,
+    LegalHoldClearPending = 319,
+    LegalHoldClearDelayOutOfRange = 320,
 }
 
 /// Parses `| `Name` | code | ... |` table rows into `(name, code)` pairs, in file order.

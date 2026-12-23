@@ -236,6 +236,13 @@ pub const MAX_FUNDING_DEADLINE_EXTENSIONS: u32 = 3;
 /// Rejected with [`EscrowError::FundingDeadlineExtensionTooLong`] when exceeded.
 pub const MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS: u64 = 2_592_000; // 30 days
 
+/// Maximum configurable legal-hold clear delay (30 days in seconds).
+///
+/// [`LiquifactEscrow::set_legal_hold_clear_delay`] rejects values above this bound with
+/// [`EscrowError::LegalHoldClearDelayOutOfRange`], keeping `request_clear_legal_hold`'s
+/// `now + delay` computation well clear of `u64` overflow.
+pub const MAX_LEGAL_HOLD_CLEAR_DELAY_SECS: u64 = 2_592_000; // 30 days
+
 // ---------------------------------------------------------------------------
 // Bounded fee schedule
 // ---------------------------------------------------------------------------
@@ -1152,6 +1159,14 @@ pub enum EscrowError {
     CollateralLimitNotPositive = 320,
     /// [`LiquifactEscrow::set_collateral_limit`] received a limit above [`MAX_INVOICE_AMOUNT`].
     CollateralLimitExceedsMax = 321,
+    /// [`LiquifactEscrow::set_legal_hold_clear_delay`] called while a legal-hold clear
+    /// request is pending ([`DataKey::LegalHoldClearableAt`] is set). Cancel the pending
+    /// request via [`LiquifactEscrow::cancel_clear_legal_hold`] before changing the delay so
+    /// an admin cannot shorten an in-flight clear window.
+    LegalHoldClearPending = 319,
+    /// [`LiquifactEscrow::set_legal_hold_clear_delay`] received a delay above
+    /// [`MAX_LEGAL_HOLD_CLEAR_DELAY_SECS`] (30 days).
+    LegalHoldClearDelayOutOfRange = 320,
 }
 
 #[inline(always)]
@@ -2637,6 +2652,8 @@ pub struct PauseRateLimitUpdated {
     pub new_window_secs: u64,
 }
 
+/// Emitted by [`LiquifactEscrow::set_legal_hold_clear_delay`] when the configured delay
+/// changes. No-op updates (same value) emit no event.
 /// SME collateral commitment metadata recorded.
 ///
 /// This event is emitted when [`DataKey::SmeCollateralPledge`] is written or replaced by the SME.

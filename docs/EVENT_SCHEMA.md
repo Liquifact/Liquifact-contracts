@@ -65,6 +65,9 @@ The current contract defines the event structs listed below.
 | `BeneficiaryRotated` | `ben_rot` | `rotate_beneficiary` |
 | `FundingTargetUpdated` | `fund_tgt` | `update_funding_target` |
 | `LegalHoldChanged` | `legalhld` | `set_legal_hold`, `clear_legal_hold` |
+| `LegalHoldClearRequested` | `lh_req` | `request_clear_legal_hold` |
+| `LegalHoldClearCancelled` | `lh_cancel` | `cancel_clear_legal_hold` |
+| `LegalHoldClearDelayUpdated` | `lh_delay` | `set_legal_hold_clear_delay` |
 | `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment`, `batch_record_collateral` |
 | `CollateralLimitUpdatedEvt` | `coll_lim` | `set_collateral_limit` |
 | `SmeWithdrew` | `sme_wd` | `withdraw` |
@@ -473,6 +476,27 @@ Data:
 | Field | Type | Values |
 |---|---|---|
 | `active` | `u32` | `1` = enabled, `0` = cleared |
+
+### `LegalHoldClearDelayUpdated`
+
+Emitted after a successful `set_legal_hold_clear_delay` call that changes the
+configured legal-hold clear delay. Setting the current value is a no-op and
+emits no event.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `legal_hold_clear_delay_updated` |
+| 1 | `name` | `Symbol` | `lh_delay` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `old_delay` | `u64` |
+| `new_delay` | `u64` |
 
 ### `CollateralRecordedEvt`
 
@@ -1553,3 +1577,4 @@ Status values:
 | 2026-11-23 | v0.9 | Issue #1637: documented `EscrowPartialSettle`, `EscrowRepaid`, `SettlementFunded`, `SettleBatchProcessed`, and `PartialCloseMinBpsUpdated` events |
 | 2026-11-23 | v0.10 | Issue #1634: documented `FeeScheduleSubmitted`, `FeeScheduleActivated`, `FeeScheduleCancelled`, `ProtocolFeeUpdated`, `PerformanceFeeUpdated`, and `PerformanceFeeCollected` events |
 | 2026-12-21 | v0.11 | Issue #1736: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, `MaturityMaxHorizonUpdated`, `MaturityMaxHorizonRaised`, `AdminAcceptedEvent`, `YieldBpsUpdatedEvent`, `FundingDeadlineExtensionStats`, and `BenChange` events; noted `AllowlistStateChanged` and `FundingParametersUpdated` as defined but not emitted |
+| 2026-12-21 | v0.11 | Issue #1738: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, and `LegalHoldClearDelayUpdated` (`lh_delay`) events |
