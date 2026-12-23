@@ -298,15 +298,18 @@ fn test_funding_amount_accumulation_overflow_panics() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_funding_amount_overflow_does_not_mutate_state() {
     let env = Env::default();
 
     let (client, admin, sme) = setup(&env);
 
+    let sac = install_stellar_asset_token(&env);
+
     let investor = Address::generate(&env);
 
-    let (tok, tre) = free_addresses(&env);
+    let (_, treasury) = free_addresses(&env);
+
+    let first_deposit = crate::MAX_INVOICE_AMOUNT - 1;
 
     client.init(
         &admin,
@@ -315,9 +318,9 @@ fn test_funding_amount_overflow_does_not_mutate_state() {
         &(crate::MAX_INVOICE_AMOUNT),
         &800i64,
         &0u64,
-        &tok,
+        &sac.id,
         &None,
-        &tre,
+        &treasury,
         &None,
         &None,
         &None,
@@ -329,26 +332,39 @@ fn test_funding_amount_overflow_does_not_mutate_state() {
         &None::<i64>,
     );
 
-    client.fund(&investor, &(crate::MAX_INVOICE_AMOUNT - 1));
+    // The SAC-backed token must hold enough balance for the first funding call;
+    // the default mock token balance is far below MAX_INVOICE_AMOUNT.
+    sac.stellar.mint(&investor, &(first_deposit + 2));
+
+    client.fund(&investor, &first_deposit);
 
     let before = client.get_escrow();
 
-    let overflowed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.fund(&investor, &2i128);
-    }));
-
-    assert!(overflowed.is_err());
+    assert_contract_error(
+        client.try_fund(&investor, &2i128),
+        EscrowError::FundedAmountExceedsSafeEnvelope,
+    );
 
     let after = client.get_escrow();
 
+    // State snapshot is compared field by field: a failed over-envelope call
+    // must leave the escrow exactly as it was.
+    assert_eq!(after.invoice_id, before.invoice_id);
+    assert_eq!(after.admin, before.admin);
+    assert_eq!(after.sme_address, before.sme_address);
+    assert_eq!(after.amount, before.amount);
+    assert_eq!(after.funding_target, before.funding_target);
     assert_eq!(after.funded_amount, before.funded_amount);
+    assert_eq!(after.yield_bps, before.yield_bps);
+    assert_eq!(after.maturity, before.maturity);
+    assert_eq!(after.status, before.status);
 
     assert_eq!(after.status, 0);
 
-    assert_eq!(
-        client.get_contribution(&investor),
-        crate::MAX_INVOICE_AMOUNT - 1
-    );
+    assert_eq!(client.get_contribution(&investor), first_deposit);
+    assert_eq!(client.get_unique_funder_count(), 1);
+    assert!(client.get_funding_close_snapshot().is_none());
+    assert_eq!(sac.token.balance(&client.address), first_deposit);
 }
 
 #[test]
@@ -392,17 +408,20 @@ fn test_fund_with_commitment_overflow_panics() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_fund_with_commitment_overflow_does_not_mutate_state() {
     let env = Env::default();
 
     let (client, admin, sme) = setup(&env);
 
+    let sac = install_stellar_asset_token(&env);
+
     let investor_a = Address::generate(&env);
 
     let investor_b = Address::generate(&env);
 
-    let (tok, tre) = free_addresses(&env);
+    let (_, treasury) = free_addresses(&env);
+
+    let first_deposit = crate::MAX_INVOICE_AMOUNT - 1;
 
     client.init(
         &admin,
@@ -411,9 +430,9 @@ fn test_fund_with_commitment_overflow_does_not_mutate_state() {
         &(crate::MAX_INVOICE_AMOUNT),
         &800i64,
         &0u64,
-        &tok,
+        &sac.id,
         &None,
-        &tre,
+        &treasury,
         &None,
         &None,
         &None,
@@ -425,23 +444,40 @@ fn test_fund_with_commitment_overflow_does_not_mutate_state() {
         &None::<i64>,
     );
 
-    client.fund(&investor_a, &(crate::MAX_INVOICE_AMOUNT - 1));
+    sac.stellar.mint(&investor_a, &first_deposit);
+    sac.stellar.mint(&investor_b, &2i128);
+
+    client.fund(&investor_a, &first_deposit);
 
     let before = client.get_escrow();
 
-    let overflowed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.fund_with_commitment(&investor_b, &2i128, &0u64);
-    }));
-
-    assert!(overflowed.is_err());
+    assert_contract_error(
+        client.try_fund_with_commitment(&investor_b, &2i128, &0u64),
+        EscrowError::FundedAmountExceedsSafeEnvelope,
+    );
 
     let after = client.get_escrow();
 
+    // State snapshot is compared field by field: a failed over-envelope call
+    // must leave the escrow, funder accounting, and token balances untouched.
+    assert_eq!(after.invoice_id, before.invoice_id);
+    assert_eq!(after.admin, before.admin);
+    assert_eq!(after.sme_address, before.sme_address);
+    assert_eq!(after.amount, before.amount);
+    assert_eq!(after.funding_target, before.funding_target);
     assert_eq!(after.funded_amount, before.funded_amount);
+    assert_eq!(after.yield_bps, before.yield_bps);
+    assert_eq!(after.maturity, before.maturity);
+    assert_eq!(after.status, before.status);
 
     assert_eq!(after.status, 0);
 
+    assert_eq!(client.get_contribution(&investor_a), first_deposit);
     assert_eq!(client.get_contribution(&investor_b), 0);
+    assert_eq!(client.get_unique_funder_count(), 1);
+    assert!(client.get_funding_close_snapshot().is_none());
+    assert_eq!(sac.token.balance(&client.address), first_deposit);
+    assert_eq!(sac.token.balance(&investor_b), 2);
 }
 
 /// Regression for issue #253: per-investor accounting must live in persistent storage, not instance.
@@ -5254,10 +5290,9 @@ fn test_remaining_capacity_minimal_target() {
     assert_eq!(client.get_escrow().status, 1);
 }
 
-/// Edge case: capacity with very large target (near i128::MAX).
+/// Edge case: capacity with the largest permitted target (`MAX_INVOICE_AMOUNT`).
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_remaining_capacity_very_large_target() {
     let env = Env::default();
 
@@ -5265,13 +5300,15 @@ fn test_remaining_capacity_very_large_target() {
 
     let client = deploy(&env);
 
+    let sac = install_stellar_asset_token(&env);
+
     let admin = Address::generate(&env);
 
     let sme = Address::generate(&env);
 
-    let (tok, tre) = free_addresses(&env);
+    let treasury = Address::generate(&env);
 
-    let large_target = i128::MAX / 2;
+    let large_target = crate::MAX_INVOICE_AMOUNT;
 
     client.init(
         &admin,
@@ -5280,9 +5317,9 @@ fn test_remaining_capacity_very_large_target() {
         &large_target,
         &800i64,
         &0u64,
-        &tok,
+        &sac.id,
         &None,
-        &Address::generate(&env),
+        &treasury,
         &None,
         &None,
         &None,
@@ -5297,6 +5334,13 @@ fn test_remaining_capacity_very_large_target() {
     let investor = Address::generate(&env);
 
     let deposit = large_target / 10;
+
+    sac.stellar.mint(&investor, &deposit);
+
+    assert_eq!(
+        client.get_remaining_funding_capacity(),
+        large_target
+    );
 
     client.fund(&investor, &deposit);
 
