@@ -311,3 +311,59 @@ fn later_submission_lazily_activates_and_emits_once() {
     );
 }
 
+#[test]
+fn cancel_fails_at_and_after_activation_ledger() {
+    let env = Env::default();
+    let (client, _) = initialized(&env);
+    let first = schedule(101, 100);
+    client.submit_fee_schedule(&first);
+
+    // At the exact activation ledger, views report the schedule as active, so cancel must fail.
+    env.ledger().set_sequence_number(101);
+    env.events().all();
+    assert_contract_error(
+        client.try_cancel_pending_fee_schedule(),
+        EscrowError::FeeScheduleNotPending,
+    );
+    assert!(env.events().all().events().is_empty());
+    assert_eq!(client.get_active_fee_schedule(), Some(first.clone()));
+    assert_eq!(client.get_pending_fee_schedule(), None);
+
+    // After the activation ledger, cancel must still fail and leave the schedule active.
+    env.ledger().set_sequence_number(105);
+    env.events().all();
+    assert_contract_error(
+        client.try_cancel_pending_fee_schedule(),
+        EscrowError::FeeScheduleNotPending,
+    );
+    assert!(env.events().all().events().is_empty());
+    assert_eq!(client.get_active_fee_schedule(), Some(first));
+    assert_eq!(client.get_pending_fee_schedule(), None);
+}
+
+#[test]
+fn submit_after_boundary_promotes_pending_and_updates_previous() {
+    let env = Env::default();
+    let (client, _) = initialized(&env);
+    let first = schedule(101, 100);
+    let second = schedule(105, 200);
+    let third = schedule(110, 300);
+
+    // Activate the first schedule.
+    client.submit_fee_schedule(&first);
+    env.ledger().set_sequence_number(101);
+    assert!(client.activate_fee_schedule());
+    assert_eq!(client.get_active_fee_schedule(), Some(first.clone()));
+    assert_eq!(client.get_previous_fee_schedule(), None);
+
+    // Submit the second schedule, then advance past its activation ledger without explicit activation.
+    client.submit_fee_schedule(&second);
+    env.ledger().set_sequence_number(106);
+
+    // Submitting a third schedule must promote `second` to active and rotate `first` into previous.
+    client.submit_fee_schedule(&third);
+    assert_eq!(client.get_active_fee_schedule(), Some(second));
+    assert_eq!(client.get_previous_fee_schedule(), Some(first));
+    assert_eq!(client.get_pending_fee_schedule(), Some(third));
+}
+

@@ -152,31 +152,32 @@ fn test_view_before_any_extension() {
 // AC-4: FundingDeadlineExtensionStats event is emitted with correct fields
 // ---------------------------------------------------------------------------
 
-// Event-emission assertions are unreliable in this test-env configuration
-// (see the parallel #[ignore] on test_extend_funding_deadline_success_and_event
-// in funding.rs).  The event struct is defined, published, and visible in
-// on-chain history; this test is skipped in the automated suite to match the
-// repo's established pattern for event-emission tests.
+// Capture events immediately after extend_funding_deadline, before any
+// view calls (e.g. get_escrow) that would reset the event buffer in
+// soroban-sdk 25 test envs.
 #[test]
-#[ignore = "branch-specific latent failure: env.events().all() returns empty in this test-env configuration (see funding.rs test_extend_funding_deadline_success_and_event)"]
 fn test_extension_stats_event_emitted() {
     let env = Env::default();
     let (client, _admin, original) = setup_with_deadline(&env, 1_000, 300);
+
+    // Capture invoice_id before extend_funding_deadline, as get_escrow() after
+    // extend_funding_deadline resets the event buffer (soroban-sdk 25 behavior).
+    let invoice_id = client.get_escrow().invoice_id.clone();
 
     let new_dl = original + 1_000;
     client.extend_funding_deadline(&new_dl);
 
     let contract_id = client.address.clone();
-    let invoice_id = client.get_escrow().invoice_id.clone();
 
-    // `env.events().all()` returns all events since the env was created.
-    // The last event should be FundingDeadlineExtensionStats.
+    // Capture events immediately after extend_funding_deadline, before any
+    // subsequent client/view calls that would reset the event buffer.
     let all_events = env.events().all();
     let last = all_events
         .events()
         .last()
         .expect("expected at least one event after extend_funding_deadline")
         .clone();
+
     let expected = FundingDeadlineExtensionStats {
         name: symbol_short!("ext_stat"),
         invoice_id,

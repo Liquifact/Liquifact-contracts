@@ -139,8 +139,9 @@ requests `limit == MAX_ATTESTATION_READ_PAGE + 1` receives an error, not a trunc
 ### `get_attestation_log_stats() -> (u32, u32)`
 
 Pure read view. No validation boundaries beyond the implicit invariant
-`used + remaining == MAX_ATTESTATION_APPEND_ENTRIES`. `remaining` is `0` when the log is
-full; the next append will fail with `AttestationAppendLogCapacityReached` (51).
+`used + remaining == get_attestation_limit()`. Before initialization, the configured limit is
+the default `MAX_ATTESTATION_APPEND_ENTRIES` (32). `remaining` is `0` when the configured limit
+is reached; the next append will fail with `AttestationAppendLogCapacityReached` (51).
 
 ### Cross-cutting invariants
 
@@ -212,8 +213,8 @@ the event stream.
 
 Returns the current append-log usage and remaining capacity as `(used, remaining)`.
 This is a pure read view for integrators that want to warn before the log fills. The returned
-values satisfy `used + remaining == MAX_ATTESTATION_APPEND_ENTRIES`, and `remaining` drops to
-`0` once the log is full and the next append would fail with
+values satisfy `used + remaining == get_attestation_limit()`, and `remaining` drops to
+`0` once the configured limit is reached and the next append would fail with
 `AttestationAppendLogCapacityReached`.
 
 ### `get_revoked_attestation_digests(start: u32, limit: u32)`
@@ -611,7 +612,7 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 
 | Test | What it proves |
 |---|---|
-| `test_bind_primary_hash_stores_and_reads` | Happy path: bind succeeds, getter returns digest |
+| `test_bind_primary_hash_stores_and_reads` | Happy path: bind succeeds, getter returns digest, `att_bind` is emitted, and a second bind returns `PrimaryAttestationAlreadyBound` (50) leaving the hash intact |
 | `test_get_primary_hash_none_before_bind` | Getter returns `None` before any bind |
 | `test_bind_primary_hash_same_digest_panics` | Second bind (same digest) panics |
 | `test_bind_primary_hash_different_digest_panics` | Second bind (different digest) panics |
@@ -717,6 +718,8 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 | `test_read_limit_zero_typed_error` | `limit == 0` returns `AttestationReadLimitZero` (57) |
 | `test_read_limit_too_large_typed_error` | `limit > MAX_ATTESTATION_READ_PAGE` returns `AttestationReadLimitTooLarge` (58) |
 | `test_read_limit_exact_max_accepted` | Boundary: `limit == MAX_ATTESTATION_READ_PAGE` is applied exactly |
+| `test_revoked_digests_view_caps_limit` | Boundary pair: `limit == MAX` returns a full page of revoked entries, `MAX + 1` returns `AttestationReadLimitTooLarge` (58) — never silently clamped |
+| `test_revoked_digests_view_large_limit_caps_to_max_page` | Oversize limit returns `AttestationReadLimitTooLarge` (58) rather than a truncated page |
 | `test_read_start_at_log_len_returns_empty` | Boundary: `start == log.len()` returns empty page |
 | `test_read_start_beyond_log_len_returns_empty` | Boundary: `start > log.len()` returns empty page |
 | `test_read_start_u32_max_returns_empty` | Boundary: `start == u32::MAX` returns empty page |
@@ -725,10 +728,10 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 
 | Test | What it proves |
 |---|---|
-| `test_stats_empty_log` | `(0, MAX)` on a fresh instance |
-| `test_stats_partial_log` | `(used, MAX - used)` after partial fill |
-| `test_stats_full_log` | `(MAX, 0)` when the log is full |
-| `test_stats_invariant_used_plus_remaining` | `used + remaining == MAX_ATTESTATION_APPEND_ENTRIES` at every fill level |
+| `test_attestation_log_stats_empty_before_first_append` | `(0, DEFAULT_ATTESTATION_LIMIT)` on a fresh instance |
+| `test_attestation_log_stats_uses_lowered_limit` | Limit `5` and two appends return `(2, 3)` |
+| `test_attestation_log_stats_full_and_after_capacity_error` | `(limit, 0)` when the log is full |
+| `test_attestation_log_stats_tracks_partial_fill` | `used + remaining == get_attestation_limit()` at a partial fill |
 
 ### Cross-cutting regression tests
 

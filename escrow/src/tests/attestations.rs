@@ -13,7 +13,9 @@
 //! off-chain verifiers can confirm the on-chain anchor matches their document set.
 
 use super::*;
-use crate::{MAX_ATTESTATION_APPEND_BATCH, MAX_ATTESTATION_REVOKE_BATCH};
+use crate::{
+    DEFAULT_ATTESTATION_LIMIT, MAX_ATTESTATION_APPEND_BATCH, MAX_ATTESTATION_REVOKE_BATCH,
+};
 use soroban_sdk::{symbol_short, testutils::Events, BytesN, Error, InvokeError};
 use std::fmt::Debug;
 
@@ -49,23 +51,21 @@ fn setup_with_init(env: &Env) -> (LiquifactEscrowClient<'_>, Address) {
 }
 
 fn attestation_log_stats(client: &LiquifactEscrowClient<'_>) -> (u32, u32) {
-    let used = client.get_attestation_append_log().len();
-    (used, MAX_ATTESTATION_APPEND_ENTRIES.saturating_sub(used))
+    client.get_attestation_log_stats()
 }
 
 /// The number of free attestation append-log slots remaining.
 fn remaining_attestation_slots(client: &LiquifactEscrowClient<'_>) -> u32 {
-    let used = client.get_attestation_append_log().len();
-    MAX_ATTESTATION_APPEND_ENTRIES.saturating_sub(used)
+    client.get_attestation_log_stats().1
 }
 
 // ---------------------------------------------------------------------------
 // bind_primary_attestation_hash — single-set invariant
 // ---------------------------------------------------------------------------
 
-/// Happy path: first bind succeeds and is readable via the getter.
+/// Happy path: first bind succeeds, is readable via the getter, and emits
+/// `att_bind`; a second bind is rejected with `PrimaryAttestationAlreadyBound`.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_bind_primary_hash_stores_and_reads() {
     let env = Env::default();
     let (client, _) = setup_with_init(&env);
@@ -88,6 +88,15 @@ fn test_bind_primary_hash_stores_and_reads() {
         }
         .to_xdr(&env, &contract_id)
     );
+
+    // Single-set invariant from the read side: rebinding (same or different
+    // digest) must fail with the typed error and leave the stored hash intact.
+    let second = digest(&env, 0xCD);
+    assert_contract_error(
+        client.try_bind_primary_attestation_hash(&second),
+        EscrowError::PrimaryAttestationAlreadyBound,
+    );
+    assert_eq!(client.get_primary_attestation_hash(), Some(d));
 }
 
 /// Before any bind the getter returns `None`.
@@ -158,6 +167,29 @@ fn test_attestation_log_stats_empty_before_first_append() {
     let (used, remaining) = attestation_log_stats(&client);
     assert_eq!(used, 0);
     assert_eq!(remaining, MAX_ATTESTATION_APPEND_ENTRIES);
+}
+
+/// The view is safe before init and uses the default configured limit.
+#[test]
+fn test_attestation_log_stats_before_init_uses_default_limit() {
+    let env = Env::default();
+    let contract_id = env.register(LiquifactEscrow, ());
+    let client = LiquifactEscrowClient::new(&env, &contract_id);
+    assert_eq!(
+        client.get_attestation_log_stats(),
+        (0, DEFAULT_ATTESTATION_LIMIT)
+    );
+}
+
+/// Lowering the configured limit changes the reported remaining capacity.
+#[test]
+fn test_attestation_log_stats_uses_lowered_limit() {
+    let env = Env::default();
+    let (client, _) = setup_with_init(&env);
+    client.set_attestation_limit(&5);
+    client.append_attestation_digest(&digest(&env, 0));
+    client.append_attestation_digest(&digest(&env, 1));
+    assert_eq!(attestation_log_stats(&client), (2, 3));
 }
 
 /// The stats view tracks partially filled logs without reading the full vector contents.
@@ -811,17 +843,35 @@ fn test_revoked_digests_view_large_limit_caps_to_max_page() {
     );
 }
 
+/// The revoked-digests view honours both sides of the page-limit boundary:
+/// `limit == MAX_ATTESTATION_READ_PAGE` returns a full page, while any larger
+/// limit is rejected with `AttestationReadLimitTooLarge` instead of being
+/// silently clamped (see `docs/escrow-attestations.md`).
 #[test]
-#[ignore = "branch-specific latent failure"]
 fn test_revoked_digests_view_caps_limit() {
     let env = Env::default();
     let (client, _) = setup_with_init(&env);
-    for i in 0u8..10 {
+    for i in 0u8..25 {
         client.append_attestation_digest(&digest(&env, i));
         client.revoke_attestation_digest(&(i as u32));
     }
-    let page = client.get_revoked_attestation_digests(&0, &100);
+
+    // Exactly the maximum page size is accepted and returns a full page.
+    let page = client.get_revoked_attestation_digests(&0, &crate::MAX_ATTESTATION_READ_PAGE);
     assert_eq!(page.len(), crate::MAX_ATTESTATION_READ_PAGE);
+    assert_eq!(page.get(0).unwrap().digest, digest(&env, 0));
+    assert_eq!(
+        page.get(crate::MAX_ATTESTATION_READ_PAGE - 1)
+            .unwrap()
+            .digest,
+        digest(&env, (crate::MAX_ATTESTATION_READ_PAGE - 1) as u8)
+    );
+
+    // One above the maximum is a typed read-boundary error, never a clamp.
+    assert_contract_error(
+        client.try_get_revoked_attestation_digests(&0, &(crate::MAX_ATTESTATION_READ_PAGE + 1)),
+        EscrowError::AttestationReadLimitTooLarge,
+    );
 }
 
 // ---------------------------------------------------------------------------

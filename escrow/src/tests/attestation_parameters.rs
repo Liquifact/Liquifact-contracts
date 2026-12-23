@@ -91,9 +91,8 @@ fn revoke_batch_boundary() {
     let (client, admin, sme) = setup(&env);
     init_escrow(&env, &client, &admin, &sme);
 
-    // We need at least MAX_ATTESTATION_REVOKE_BATCH + 1 entries in the log.
-    let needed = MAX_ATTESTATION_REVOKE_BATCH + 1;
-    for i in 0..needed {
+    // Fill the log to the append cap (the batch-size check does not inspect indices).
+    for i in 0..MAX_ATTESTATION_APPEND_ENTRIES {
         client.append_attestation_digest(&digest(&env, i as u8));
     }
 
@@ -104,21 +103,12 @@ fn revoke_batch_boundary() {
     }
     client.revoke_attestation_digests(&indices);
 
-    // Reset: re-add digests so indices are valid for the over-limit call.
-    // (A fresh escrow is simpler — redeploy.)
-    let env2 = Env::default();
-    env2.mock_all_auths();
-    let (client2, admin2, sme2) = setup(&env2);
-    init_escrow(&env2, &client2, &admin2, &sme2);
-    for i in 0..(MAX_ATTESTATION_REVOKE_BATCH + 1) {
-        client2.append_attestation_digest(&digest(&env2, i as u8));
-    }
-
-    let mut over_indices = SorobanVec::new(&env2);
+    // One more index is rejected before per-index range checks.
+    let mut over_indices = SorobanVec::new(&env);
     for i in 0..(MAX_ATTESTATION_REVOKE_BATCH + 1) {
         over_indices.push_back(i);
     }
-    let over = client2.try_revoke_attestation_digests(&over_indices);
+    let over = client.try_revoke_attestation_digests(&over_indices);
     assert_contract_error(over, EscrowError::AttestationBatchTooLarge);
 }
 

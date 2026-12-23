@@ -490,6 +490,10 @@ fn call_set_hold(_env: &Env, h: &mut Harness<'_>) {
     h.client.set_legal_hold(&true);
 }
 
+fn call_set_legal_hold_clear_delay(_env: &Env, h: &mut Harness<'_>) {
+    h.client.set_legal_hold_clear_delay(&60u64);
+}
+
 fn call_request_clear_hold(_env: &Env, h: &mut Harness<'_>) {
     h.client.request_clear_legal_hold();
 }
@@ -926,6 +930,13 @@ const CASES: &[Case] = &[
     },
     Case {
         group: "pause",
+        entrypoint: "set_legal_hold_clear_delay",
+        topic: "lh_delay",
+        setup: setup_plain,
+        call: call_set_legal_hold_clear_delay,
+    },
+    Case {
+        group: "pause",
         entrypoint: "request_clear_legal_hold",
         topic: "lh_req",
         setup: setup_hold,
@@ -1306,6 +1317,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("get_funding_records", VIEW),
     ("get_funding_close_snapshot", VIEW),
     ("get_settled_at", VIEW),
+    ("get_effective_yield_bps", VIEW),
     ("get_investor_yield_bps", VIEW),
     ("get_investor_claim_not_before", VIEW),
     ("get_yield_tiers", VIEW),
@@ -1433,6 +1445,7 @@ const ALL_PUB_FNS: &[&str] = &[
     "get_funding_records",
     "get_funding_close_snapshot",
     "get_settled_at",
+    "get_effective_yield_bps",
     "get_investor_yield_bps",
     "get_investor_claim_not_before",
     "get_yield_tiers",
@@ -1465,6 +1478,7 @@ const ALL_PUB_FNS: &[&str] = &[
     "get_pause_rate_limit",
     "get_paused_at",
     "set_legal_hold",
+    "set_legal_hold_clear_delay",
     "request_clear_legal_hold",
     "set_allowlist_active",
     "is_allowlist_active",

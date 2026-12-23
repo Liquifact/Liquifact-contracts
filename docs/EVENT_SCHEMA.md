@@ -65,7 +65,11 @@ The current contract defines the event structs listed below.
 | `BeneficiaryRotated` | `ben_rot` | `rotate_beneficiary` |
 | `FundingTargetUpdated` | `fund_tgt` | `update_funding_target` |
 | `LegalHoldChanged` | `legalhld` | `set_legal_hold`, `clear_legal_hold` |
-| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment` |
+| `LegalHoldClearRequested` | `lh_req` | `request_clear_legal_hold` |
+| `LegalHoldClearCancelled` | `lh_cancel` | `cancel_clear_legal_hold` |
+| `LegalHoldClearDelayUpdated` | `lh_delay` | `set_legal_hold_clear_delay` |
+| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment`, `batch_record_collateral` |
+| `CollateralLimitUpdatedEvt` | `coll_lim` | `set_collateral_limit` |
 | `SmeWithdrew` | `sme_wd` | `withdraw` |
 | `InvestorPayoutClaimed` | `inv_claim` | `claim_investor_payout` |
 | `FundingCancelled` | `fund_can` | `cancel_funding`, `expire_funding` |
@@ -106,6 +110,14 @@ The current contract defines the event structs listed below.
 | `ProtocolFeeUpdated` | `fee_upd` | `set_protocol_fee_bps` |
 | `PerformanceFeeUpdated` | `perf_upd` | `set_performance_fee_bps` |
 | `PerformanceFeeCollected` | `perf_fee` | `claim_investor_payout`, `push_investor_payouts` |
+| `LegalHoldClearRequested` | `lh_req` | `request_clear_legal_hold` |
+| `LegalHoldClearCancelled` | `lh_cancel` | `cancel_clear_legal_hold`, `set_legal_hold` |
+| `MaturityMaxHorizonUpdated` | `mtry_max` | `update_maturity_max_horizon` |
+| `MaturityMaxHorizonRaised` | `mtry_rse` | `raise_maturity_max_horizon` |
+| `AdminAcceptedEvent` | `adm_acc` | `accept_admin` |
+| `YieldBpsUpdatedEvent` | `yld_upd` | `update_yield_bps` |
+| `FundingDeadlineExtensionStats` | `ext_stat` | `extend_funding_deadline` |
+| `BenChange` | `ben_chg` | `rotate_beneficiary` |
 
 The `name` symbol for each event is part of the compatibility contract. Symbols
 are stable identifiers: they MUST NOT be reused for a different event and MUST
@@ -465,6 +477,27 @@ Data:
 |---|---|---|
 | `active` | `u32` | `1` = enabled, `0` = cleared |
 
+### `LegalHoldClearDelayUpdated`
+
+Emitted after a successful `set_legal_hold_clear_delay` call that changes the
+configured legal-hold clear delay. Setting the current value is a no-op and
+emits no event.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `legal_hold_clear_delay_updated` |
+| 1 | `name` | `Symbol` | `lh_delay` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `old_delay` | `u64` |
+| `new_delay` | `u64` |
+
 ### `CollateralRecordedEvt`
 
 Emitted after successful `record_sme_collateral_commitment`.
@@ -486,6 +519,28 @@ Data:
 
 Note: this event records SME-reported collateral metadata only. It is not proof
 of custody, token movement, lien, or enforceable on-chain collateral.
+
+### `CollateralLimitUpdatedEvt`
+
+Emitted after successful `set_collateral_limit` by the admin.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `collateral_limit_updated_evt` |
+| 1 | `name` | `Symbol` | `coll_lim` |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `invoice_id` | `Symbol` |
+| `old_limit` | `i128` |
+| `new_limit` | `i128` |
+
+Note: `old_limit` is the effective previous ceiling (`MAX_INVOICE_AMOUNT`
+when no admin limit had been configured).
 
 ### `SmeWithdrew`
 
@@ -1269,6 +1324,171 @@ Data:
 | `invoice_id` | `Symbol` | Escrow invoice id |
 | `fee` | `i128` | Performance fee transferred to the treasury |
 
+### `LegalHoldClearRequested`
+
+Emitted after successful `request_clear_legal_hold`. `clearable_at` is the
+inclusive ledger timestamp from which the hold may be cleared.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `legal_hold_clear_requested` |
+| 1 | `name` | `Symbol` | `lh_req` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `clearable_at` | `u64` |
+
+### `LegalHoldClearCancelled`
+
+Emitted by `cancel_clear_legal_hold` when a pending clear request is
+cancelled, and by `set_legal_hold` when re-applying the hold discards a
+pending clear request.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `legal_hold_clear_cancelled` |
+| 1 | `name` | `Symbol` | `lh_cancel` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+No data fields. Both fields are topics.
+
+### `MaturityMaxHorizonUpdated`
+
+Emitted after successful `update_maturity_max_horizon`.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `maturity_max_horizon_updated` |
+| 1 | `name` | `Symbol` | `mtry_max` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `old_horizon` | `u64` |
+| `new_horizon` | `u64` |
+
+### `MaturityMaxHorizonRaised`
+
+Emitted after successful `raise_maturity_max_horizon`, which only raises
+the maturity ceiling.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `maturity_max_horizon_raised` |
+| 1 | `name` | `Symbol` | `mtry_rse` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `old_horizon` | `u64` |
+| `new_horizon` | `u64` |
+
+### `AdminAcceptedEvent`
+
+Emitted after successful `accept_admin`, alongside `AdminTransferredEvent`.
+This one also carries the prior admin.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `admin_accepted_event` |
+| 1 | `name` | `Symbol` | `adm_acc` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `prior_admin` | `Address` |
+| `new_admin` | `Address` |
+
+### `YieldBpsUpdatedEvent`
+
+Emitted after successful `update_yield_bps` when the base yield rate
+changes.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `yield_bps_updated_event` |
+| 1 | `name` | `Symbol` | `yld_upd` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `old_yield_bps` | `i64` |
+| `new_yield_bps` | `i64` |
+
+### `FundingDeadlineExtensionStats`
+
+Emitted by `extend_funding_deadline` alongside `FundingDeadlineExtended`.
+`extensions_used` is the count after this call, and `original_deadline` is
+the deadline before any extension was applied.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `funding_deadline_extension_stats` |
+| 1 | `name` | `Symbol` | `ext_stat` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `extensions_used` | `u32` |
+| `original_deadline` | `u64` |
+
+### `BenChange`
+
+Emitted after successful `rotate_beneficiary`, alongside
+`BeneficiaryRotated`. `amount` is the escrow amount at rotation time.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `ben_change` |
+| 1 | `name` | `Symbol` | `ben_chg` |
+| 2 | `invoice_id` | `Symbol` | Escrow invoice id |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `prior_sme` | `Address` |
+| `new_sme` | `Address` |
+| `amount` | `i128` |
+
+### Defined but not emitted
+
+`AllowlistStateChanged` and `FundingParametersUpdated` are defined as
+`#[contractevent]` structs in `escrow/src/lib.rs` but have no emit site
+today, so indexers will not see them. They are listed here so the gap is
+explicit rather than mistaken for a missing catalog row.
+
 ## Nested Types
 
 ### `InvoiceEscrow`
@@ -1356,3 +1576,5 @@ Status values:
 | 2026-11-23 | v0.8 | Issue #1636: documented `UpgradeProposed`, `UpgradeCancelled`, `ContractUpgraded`, `DeprecatedUpgradeUsed`, and `DeprecatedTransferAdminUsed` events |
 | 2026-11-23 | v0.9 | Issue #1637: documented `EscrowPartialSettle`, `EscrowRepaid`, `SettlementFunded`, `SettleBatchProcessed`, and `PartialCloseMinBpsUpdated` events |
 | 2026-11-23 | v0.10 | Issue #1634: documented `FeeScheduleSubmitted`, `FeeScheduleActivated`, `FeeScheduleCancelled`, `ProtocolFeeUpdated`, `PerformanceFeeUpdated`, and `PerformanceFeeCollected` events |
+| 2026-12-21 | v0.11 | Issue #1736: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, `MaturityMaxHorizonUpdated`, `MaturityMaxHorizonRaised`, `AdminAcceptedEvent`, `YieldBpsUpdatedEvent`, `FundingDeadlineExtensionStats`, and `BenChange` events; noted `AllowlistStateChanged` and `FundingParametersUpdated` as defined but not emitted |
+| 2026-12-21 | v0.11 | Issue #1738: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, and `LegalHoldClearDelayUpdated` (`lh_delay`) events |

@@ -62,6 +62,7 @@ pub(crate) fn assert_contract_error<T, E>(
 // Focused test tree for escrow behavior. Shared helpers live here so feature
 // modules stay assertion-focused and each test still owns a fresh Env.
 mod admin;
+mod arithmetic_overflow;
 mod allowlist_event_payloads;
 mod allowlist_expiry;
 mod allowlist_index_proptest;
@@ -78,6 +79,7 @@ mod cap_validation;
 mod claim_statuses;
 mod collateral_lock;
 mod collateral_state_view;
+mod collateral_validation_helpers;
 mod collateral_version_view;
 #[rustfmt::skip]
 mod coverage;
@@ -94,10 +96,7 @@ mod fee_split_proptest;
 mod funding;
 mod funding_events;
 mod init;
-// `integration` (integration.rs) is disabled: it was written against a contract
-// API (close-escrow, admin-transfer, collateral events) and an older SDK event
-// model that no longer exist, and is superseded by the active modules below.
-// mod integration;
+mod integration;
 mod fees_setter_tests;
 mod funding_deadline_cap_tests;
 mod funding_deadline_tests;
@@ -105,6 +104,7 @@ mod funding_state_view;
 mod integration_status_guards;
 mod investor_freeze;
 mod legal_hold;
+mod legal_hold_delay_setter;
 mod legal_hold_state_machine;
 mod maturity_horizon;
 mod migration_errors;
