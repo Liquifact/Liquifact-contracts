@@ -65,7 +65,8 @@ The current contract defines the event structs listed below.
 | `BeneficiaryRotated` | `ben_rot` | `rotate_beneficiary` |
 | `FundingTargetUpdated` | `fund_tgt` | `update_funding_target` |
 | `LegalHoldChanged` | `legalhld` | `set_legal_hold`, `clear_legal_hold` |
-| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment` |
+| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment`, `batch_record_collateral` |
+| `CollateralLimitUpdatedEvt` | `coll_lim` | `set_collateral_limit` |
 | `SmeWithdrew` | `sme_wd` | `withdraw` |
 | `InvestorPayoutClaimed` | `inv_claim` | `claim_investor_payout` |
 | `FundingCancelled` | `fund_can` | `cancel_funding`, `expire_funding` |
@@ -494,6 +495,28 @@ Data:
 
 Note: this event records SME-reported collateral metadata only. It is not proof
 of custody, token movement, lien, or enforceable on-chain collateral.
+
+### `CollateralLimitUpdatedEvt`
+
+Emitted after successful `set_collateral_limit` by the admin.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `collateral_limit_updated_evt` |
+| 1 | `name` | `Symbol` | `coll_lim` |
+
+Data:
+
+| Field | Type |
+|---|---|
+| `invoice_id` | `Symbol` |
+| `old_limit` | `i128` |
+| `new_limit` | `i128` |
+
+Note: `old_limit` is the effective previous ceiling (`MAX_INVOICE_AMOUNT`
+when no admin limit had been configured).
 
 ### `SmeWithdrew`
 

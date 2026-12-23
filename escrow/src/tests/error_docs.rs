@@ -263,6 +263,9 @@ escrow_error_table! {
     FundingNotExpired = 318,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
+    CollateralLimitExceeded = 319,
+    CollateralLimitNotPositive = 320,
+    CollateralLimitExceedsMax = 321,
 }
 
 /// Parses `| `Name` | code | ... |` table rows into `(name, code)` pairs, in file order.

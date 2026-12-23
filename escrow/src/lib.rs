@@ -1145,6 +1145,13 @@ pub enum EscrowError {
     /// [`LiquifactEscrow::expire_funding`] called while the funding deadline is unset or has
     /// not yet passed (`now <= deadline`).
     FundingNotExpired = 318,
+    /// [`LiquifactEscrow::record_sme_collateral_commitment`] / [`LiquifactEscrow::batch_record_collateral`]
+    /// received an amount above the configured collateral limit.
+    CollateralLimitExceeded = 319,
+    /// [`LiquifactEscrow::set_collateral_limit`] received a non-positive limit.
+    CollateralLimitNotPositive = 320,
+    /// [`LiquifactEscrow::set_collateral_limit`] received a limit above [`MAX_INVOICE_AMOUNT`].
+    CollateralLimitExceedsMax = 321,
 }
 
 #[inline(always)]
@@ -1456,6 +1463,11 @@ pub enum DataKey {
     /// Optional SME collateral commitment metadata (record-only — not an on-chain asset lock).
     /// Absent when no commitment has been recorded. Replaceable by the SME.
     SmeCollateralPledge,
+    /// Admin-configured upper bound on SME collateral commitment amounts.
+    /// **Additive key (ADR-007):** absent ⇒ [`MAX_INVOICE_AMOUNT`]. Set via
+    /// [`LiquifactEscrow::set_collateral_limit`]; read via
+    /// [`LiquifactEscrow::get_collateral_limit`] / [`LiquifactEscrow::get_collateral_config`].
+    CollateralLimit,
     /// Set to `true` when an investor has exercised a claim after settlement.
     /// **Persistent** storage. Absent ⇒ `false`. Written once; a second claim returns without re-emitting.
     InvestorClaimed(Address),
@@ -1967,6 +1979,17 @@ pub enum EscrowCloseSnapshot {
 pub enum CollateralCommitmentSnapshot {
     None,
     Some(SmeCollateralCommitment),
+}
+
+/// Read-only snapshot of the collateral subsystem configuration returned by
+/// [`LiquifactEscrow::get_collateral_config`].
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CollateralConfig {
+    /// Effective collateral ceiling (`MAX_INVOICE_AMOUNT` when no admin limit is stored).
+    pub collateral_limit: i128,
+    /// Current SME collateral commitment, if any.
+    pub sme_commitment: CollateralCommitmentSnapshot,
 }
 
 /// Comprehensive summary of the escrow contract state.
@@ -2664,6 +2687,22 @@ pub struct CollateralClearedEvt {
     pub amount: i128,
     /// Ledger timestamp from the original recorded commitment.
     pub recorded_at: u64,
+}
+
+/// Emitted when the admin updates the collateral amount ceiling.
+///
+/// # Fields
+/// - `name`: Hardcoded `coll_lim` symbol.
+/// - `invoice_id`: Symbol representation of the invoice.
+/// - `old_limit`: Effective limit before the update (`MAX_INVOICE_AMOUNT` when unset).
+/// - `new_limit`: Newly configured positive limit, at most `MAX_INVOICE_AMOUNT`.
+#[contractevent]
+pub struct CollateralLimitUpdatedEvt {
+    #[topic]
+    pub name: Symbol,
+    pub invoice_id: Symbol,
+    pub old_limit: i128,
+    pub new_limit: i128,
 }
 
 #[contractevent]
@@ -5292,6 +5331,72 @@ impl LiquifactEscrow {
         env.storage().instance().get(&DataKey::SmeCollateralPledge)
     }
 
+    /// Return the effective upper bound on SME collateral commitment amounts.
+    /// Defaults to [`MAX_INVOICE_AMOUNT`] when no admin limit is stored.
+    pub fn get_collateral_limit(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::CollateralLimit)
+            .unwrap_or(MAX_INVOICE_AMOUNT)
+    }
+
+    /// Read-only snapshot of the collateral ceiling and current commitment.
+    /// Pure read: safe before `init`, never mutates state, and emits no event.
+    pub fn get_collateral_config(env: Env) -> CollateralConfig {
+        let collateral_limit = Self::get_collateral_limit(env.clone());
+        let sme_commitment = match Self::get_sme_collateral_commitment(env.clone()) {
+            Some(commitment) => CollateralCommitmentSnapshot::Some(commitment),
+            None => CollateralCommitmentSnapshot::None,
+        };
+        CollateralConfig {
+            collateral_limit,
+            sme_commitment,
+        }
+    }
+
+    /// Admin-only setter for the collateral amount ceiling.
+    ///
+    /// Requires admin auth, then rejects non-positive limits with
+    /// [`EscrowError::CollateralLimitNotPositive`] and limits above
+    /// [`MAX_INVOICE_AMOUNT`] with [`EscrowError::CollateralLimitExceedsMax`].
+    /// Emits [`CollateralLimitUpdatedEvt`] on success.
+    pub fn set_collateral_limit(env: Env, limit: i128) {
+        let escrow = Self::load_escrow_require_admin(&env);
+        ensure(&env, limit > 0, EscrowError::CollateralLimitNotPositive);
+        ensure(
+            &env,
+            limit <= MAX_INVOICE_AMOUNT,
+            EscrowError::CollateralLimitExceedsMax,
+        );
+        let old_limit = Self::get_collateral_limit(env.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::CollateralLimit, &limit);
+        CollateralLimitUpdatedEvt {
+            name: symbol_short!("coll_lim"),
+            invoice_id: escrow.invoice_id,
+            old_limit,
+            new_limit: limit,
+        }
+        .publish(&env);
+    }
+
+    /// Shared commitment validation: positive amount and non-empty asset symbol.
+    fn validate_collateral_commitment(env: &Env, asset: &Symbol, amount: i128) {
+        ensure(env, amount > 0, EscrowError::CollateralAmountNotPositive);
+        ensure(
+            env,
+            asset != &Symbol::new(env, ""),
+            EscrowError::CollateralAssetEmpty,
+        );
+    }
+
+    /// Shared ceiling validation: commitment amount must not exceed the configured limit.
+    fn validate_collateral_limit(env: &Env, amount: i128) {
+        let limit = Self::get_collateral_limit(env.clone());
+        ensure(env, amount <= limit, EscrowError::CollateralLimitExceeded);
+    }
+
     /// Retire the recorded SME collateral pledge.
     ///
     /// Metadata-only: no tokens are moved. Requires SME auth.
@@ -5749,6 +5854,7 @@ impl LiquifactEscrow {
     /// # Errors
     /// - [`EscrowError::CollateralAmountNotPositive`] if `amount <= 0`.
     /// - [`EscrowError::CollateralAssetEmpty`] if `asset` is empty.
+    /// - [`EscrowError::CollateralLimitExceeded`] if `amount` exceeds the configured limit.
     /// - [`EscrowError::CollateralTimestampBackwards`] if the replacement timestamp is in the past.
     /// - [`EscrowError::LegalHoldBlocksCollateralChange`] if a legal hold is active.
     /// - [`EscrowError::CollateralAssetChangeAfterFunding`] if the asset differs from the
@@ -5761,12 +5867,8 @@ impl LiquifactEscrow {
         asset: Symbol,
         amount: i128,
     ) -> SmeCollateralCommitment {
-        ensure(&env, amount > 0, EscrowError::CollateralAmountNotPositive);
-        ensure(
-            &env,
-            asset != Symbol::new(&env, ""),
-            EscrowError::CollateralAssetEmpty,
-        );
+        Self::validate_collateral_commitment(&env, &asset, amount);
+        Self::validate_collateral_limit(&env, amount);
 
         // env.clone(): env is used again after this call for storage read/write, timestamp, and publish.
         let escrow = Self::load_escrow_require_sme(&env);
@@ -5866,12 +5968,8 @@ impl LiquifactEscrow {
         // entire batch atomically.
         for i in 0..n {
             let (asset, amount) = items.get(i).unwrap();
-            ensure(&env, amount > 0, EscrowError::CollateralAmountNotPositive);
-            ensure(
-                &env,
-                asset != Symbol::new(&env, ""),
-                EscrowError::CollateralAssetEmpty,
-            );
+            Self::validate_collateral_commitment(&env, &asset, amount);
+            Self::validate_collateral_limit(&env, amount);
         }
 
         // Reject batches whose entries name different assets.
