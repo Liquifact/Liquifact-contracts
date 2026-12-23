@@ -80,8 +80,13 @@ The current contract defines the event structs listed below.
 | `AttestationDigestAppended` | `att_app` | `append_attestation_digest` |
 | `AttestationDigestRevoked` | `att_rev` | `revoke_attestation_digest`, `revoke_attestation_digests` |
 | `AttestationDigestUnrevoked` | `att_unrev` | `unrevoke_attestation_digest` |
+| `AttestationRequirementChanged` | `att_req` | `set_require_attest_withdraw` |
+| `AttestorChanged` | `att_role` | `set_attestor` |
+| `AttestationAuthored` | `att_by` | `append_attestation_digest_as`, `append_attestation_digest`, `append_attestation_digests` |
+| `AttestationLimitUpdated` | `att_lim` | `set_attestation_limit` |
 | `AllowlistEnabledChanged` | `al_ena` | `set_allowlist_active` |
 | `InvestorAllowlistChanged` | `al_set` | `set_investor_allowlisted`, `set_investors_allowlisted` |
+| `InvestorAllowlistExpirySet` | `al_exp` | `set_investor_allowlist_expiry`, `set_investors_allowlist_expiry` |
 | `AdminProposalSuperseded` | `adm_sup` | `propose_admin`, `transfer_admin` |
 | `AdminProposalCancelled` | `adm_can` | `cancel_pending_admin` |
 | `AdminRecoveredEvent` | `adm_rec` | `recover_admin` |
@@ -724,6 +729,91 @@ Topics:
 
 Data: empty map; this struct has no non-topic fields.
 
+### `AttestationRequirementChanged`
+
+Emitted after successful `set_require_attest_withdraw` (admin only, while the
+escrow is still open). Signals whether `withdraw` requires at least one
+non-revoked attestation.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `attestation_requirement_changed` |
+| 1 | `name` | `Symbol` | `att_req` |
+
+Data:
+
+| Field | Type | Values |
+|---|---|---|
+| `invoice_id` | `Symbol` | Escrow invoice id |
+| `required` | `u32` | `1` = gate enabled, `0` = gate disabled |
+
+### `AttestorChanged`
+
+Emitted after successful `set_attestor` when the admin assigns, rotates, or
+clears the append-only attestor role.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `attestor_changed` |
+| 1 | `name` | `Symbol` | `att_role` |
+
+Data:
+
+| Field | Type | Values |
+|---|---|---|
+| `invoice_id` | `Symbol` | Escrow invoice id |
+| `attestor` | `Option<Address>` | New attestor; `None` (void) when the role is cleared |
+
+### `AttestationAuthored`
+
+Emitted by the shared append helper immediately before the unchanged
+`AttestationDigestAppended` (`att_app`) event for the same entry, so `index`
+matches the `index` of the following `AttestationDigestAppended` event. It is
+emitted by `append_attestation_digest_as` with `author` set to the designated
+attestor, and by the admin entrypoints `append_attestation_digest` and
+`append_attestation_digests` (one event per digest, in input order) with
+`author` set to the escrow admin.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `attestation_authored` |
+| 1 | `name` | `Symbol` | `att_by` |
+
+Data:
+
+| Field | Type | Values |
+|---|---|---|
+| `invoice_id` | `Symbol` | Escrow invoice id |
+| `index` | `u32` | Append-log index of the new digest |
+| `author` | `Address` | Designated attestor (`append_attestation_digest_as`) or escrow admin (admin entrypoints) |
+
+### `AttestationLimitUpdated`
+
+Emitted after successful `set_attestation_limit` (admin only). The call fails
+with `AttestationLimitOutOfRange` before any event is emitted when the limit is
+outside `MIN_ATTESTATION_LIMIT..=MAX_ATTESTATION_LIMIT`.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `attestation_limit_updated` |
+| 1 | `name` | `Symbol` | `att_lim` |
+
+Data:
+
+| Field | Type | Values |
+|---|---|---|
+| `invoice_id` | `Symbol` | Escrow invoice id |
+| `old_limit` | `u32` | Effective limit before the call |
+| `new_limit` | `u32` | Limit now in force |
+
 ### `AllowlistEnabledChanged`
 
 Emitted after successful `set_allowlist_active`.
@@ -767,6 +857,35 @@ investor in input order. The batch is bounded by `MAX_INVESTOR_ALLOWLIST_BATCH`;
 if the input exceeds the bound the call fails before any event is emitted, so
 consumers never observe a partial batch. Duplicate investors within a single
 batch are rejected before emission to keep the event stream deterministic.
+
+### `InvestorAllowlistExpirySet`
+
+Emitted after successful `set_investor_allowlist_expiry` (admin only). The batch
+entrypoint `set_investors_allowlist_expiry` emits one event per investor in
+input order. Unlike most events, `invoice_id` is a `#[topic]` field of type
+`u64`, and both entrypoints currently emit it as the constant `0` rather than
+the escrow's `Symbol` invoice id.
+
+Topics:
+
+| Index | Field | Type | Value |
+|---:|---|---|---|
+| 0 | fixed event topic | `Symbol` | `investor_allowlist_expiry_set` |
+| 1 | `name` | `Symbol` | `al_exp` |
+| 2 | `invoice_id` | `u64` | Always `0` |
+
+Data:
+
+| Field | Type | Values |
+|---|---|---|
+| `investor` | `Address` | Investor whose allowlist expiry was set |
+| `expires_at` | `u64` | Ledger timestamp after which the allowlist entry lapses; `0` = no expiry |
+
+A non-zero `expires_at` must be later than the current ledger timestamp, or the
+call fails with `AllowlistExpiryInPast` before any event is emitted. The batch
+entrypoint rejects an empty input (`InvestorBatchEmpty`) or one larger than
+`MAX_INVESTOR_ALLOWLIST_BATCH` (`InvestorBatchTooLarge`) before emitting, so
+consumers never observe a partial batch.
 
 ### `AdminProposalSuperseded`
 
@@ -1578,3 +1697,4 @@ Status values:
 | 2026-11-23 | v0.10 | Issue #1634: documented `FeeScheduleSubmitted`, `FeeScheduleActivated`, `FeeScheduleCancelled`, `ProtocolFeeUpdated`, `PerformanceFeeUpdated`, and `PerformanceFeeCollected` events |
 | 2026-12-21 | v0.11 | Issue #1736: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, `MaturityMaxHorizonUpdated`, `MaturityMaxHorizonRaised`, `AdminAcceptedEvent`, `YieldBpsUpdatedEvent`, `FundingDeadlineExtensionStats`, and `BenChange` events; noted `AllowlistStateChanged` and `FundingParametersUpdated` as defined but not emitted |
 | 2026-12-21 | v0.11 | Issue #1738: documented `LegalHoldClearRequested`, `LegalHoldClearCancelled`, and `LegalHoldClearDelayUpdated` (`lh_delay`) events |
+| 2026-12-22 | v0.11 | Issue #1735: documented `AttestationRequirementChanged`, `AttestorChanged`, `AttestationAuthored`, `AttestationLimitUpdated`, and `InvestorAllowlistExpirySet` events |
