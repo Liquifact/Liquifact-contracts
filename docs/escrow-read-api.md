@@ -94,6 +94,13 @@ re-implementing storage reads to guarantee identical semantics.
 - [get_attestation_append_log](#get_attestation_append_log--vecbytesn32)
 - [get_attestation_log_stats](#get_attestation_log_stats--u32-u32)
 - [is_attestation_revoked](#is_attestation_revokedindex-u32--bool)
+- [get_attestation_config](#get_attestation_config--attestationconfig)
+- [get_attestation_author](#get_attestation_authorindex-u32--optionaddress)
+- [get_attestation_digest_at](#get_attestation_digest_atindex-u32--optionattestationdigestinfo)
+- [get_attestation_digests](#get_attestation_digestsstart-u32-limit-u32--vecattestationdigestinfo)
+- [get_revoked_attestation_digests](#get_revoked_attestation_digestsstart-u32-limit-u32--vecattestationdigestinfo)
+- [get_attestation_limit](#get_attestation_limit--u32)
+- [get_withdraw_requirements](#get_withdraw_requirements--bool-bool)
 
 **Collateral Metadata:**
 - [get_sme_collateral_commitment](#get_sme_collateral_commitment--optionsmecollateralcommitment)
@@ -1722,3 +1729,135 @@ widen a pause.
 - `Some(Address)` when a pauser is configured. The pauser may only activate/widen a pause;
   it cannot unpause, change pause configuration, or extend past max duration. `get_pause_state`'s
   `PauseScope` is unaffected by who initiated the pause. See [`docs/escrow-pause.md`](escrow-pause.md).
+
+---
+
+## Attestations
+
+### `get_attestation_config() → AttestationConfig`
+
+**Storage keys:** `DataKey::PrimaryAttestationHash` (instance), `DataKey::AttestationAppendLog` (instance)  
+**Signature:** `pub fn get_attestation_config(env: Env) -> AttestationConfig`
+
+Returns a snapshot of compile-time attestation limits alongside live primary-hash and append-log state.
+
+**Authorization:** None — pure read; no state mutation, no TTL bump.  
+**Requires initialization:** No — safe to call before `init`; absent keys fall back to `primary_bound = false` and `append_log_length = 0`.
+
+#### `AttestationConfig` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `max_append_entries` | `u32` | Maximum entries allowed in the append log (`MAX_ATTESTATION_APPEND_ENTRIES = 32`). |
+| `max_revoke_batch` | `u32` | Maximum indices accepted in a single batch revocation (`MAX_ATTESTATION_REVOKE_BATCH = 32`). |
+| `max_append_batch` | `u32` | Maximum digests accepted in a single batch append (`MAX_ATTESTATION_APPEND_BATCH = 32`). |
+| `max_read_page` | `u32` | Maximum entries returned per paginated attestation read (`MAX_ATTESTATION_READ_PAGE = 20`). |
+| `primary_bound` | `bool` | `true` when `DataKey::PrimaryAttestationHash` is set. |
+| `append_log_length` | `u32` | Current number of entries in `DataKey::AttestationAppendLog`. |
+
+---
+
+### `get_attestation_author(index: u32) → Option<Address>`
+
+**Storage keys:** `DataKey::AttestationAppendLog` (instance), `DataKey::AttestationAuthor(index)` (persistent)  
+**Signature:** `pub fn get_attestation_author(env: Env, index: u32) -> Option<Address>`
+
+Returns the recorded author address for the append-log entry at `index`.
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — before `init`, `DataKey::AttestationAppendLog` defaults to an empty `Vec`, so any `index` satisfies `index >= log.len()` and returns `None`.
+
+**Return value:**
+- `Some(Address)` — Author address recorded when the entry at `index` was appended.
+- `None` — `index >= log.len()`, or the entry is a legacy record without a stored author.
+
+---
+
+### `get_attestation_digest_at(index: u32) → Option<AttestationDigestInfo>`
+
+**Storage keys:** `DataKey::AttestationAppendLog` (instance), `DataKey::AttestationRevoked(index)` (instance)  
+**Signature:** `pub fn get_attestation_digest_at(env: Env, index: u32) -> Option<AttestationDigestInfo>`
+
+Returns the 32-byte digest and live revocation status for the append-log entry at `index`.
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — before `init`, the append log is empty (`len == 0`), so any `index` returns `None`.
+
+#### `AttestationDigestInfo` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `digest` | `BytesN<32>` | The 32-byte digest stored at `index`. |
+| `revoked` | `bool` | `true` if `DataKey::AttestationRevoked(index)` is `true`; defaults to `false` when absent. |
+
+**Return value:** `None` when `index >= log.len()`, otherwise `Some(AttestationDigestInfo)`.
+
+---
+
+### `get_attestation_digests(start: u32, limit: u32) → Vec<AttestationDigestInfo>`
+
+**Storage keys:** `DataKey::AttestationAppendLog` (instance), `DataKey::AttestationRevoked(i)` (instance, per index in page)  
+**Signature:** `pub fn get_attestation_digests(env: Env, start: u32, limit: u32) -> Vec<AttestationDigestInfo>`
+
+Returns a paginated slice of all append-log entries (both active and revoked) starting at 0-based log index `start`.
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — before `init`, the append log is empty and the view returns an empty `Vec`.
+
+#### Pagination behaviour
+
+- **Page size cap:** `MAX_ATTESTATION_READ_PAGE = 20`.
+- **Clamping:** `limit > MAX_ATTESTATION_READ_PAGE` is silently clamped to `20` via `paginate_window` (does not emit an error).
+- **Empty `Vec`:** Returned without panicking when `start >= log.len()`, `limit == 0`, or the log is empty.
+- **Overflow safety:** Uses `saturating_add` in `paginate_window`.
+- **Return element type:** `AttestationDigestInfo` (`digest: BytesN<32>`, `revoked: bool`).
+
+---
+
+### `get_revoked_attestation_digests(start: u32, limit: u32) → Vec<AttestationDigestInfo>`
+
+**Storage keys:** `DataKey::AttestationAppendLog` (instance), `DataKey::AttestationRevoked(i)` (instance, per scanned index)  
+**Signature:** `pub fn get_revoked_attestation_digests(env: Env, start: u32, limit: u32) -> Vec<AttestationDigestInfo>`
+
+Scans the append log starting at 0-based index `start` and returns revoked entries as `AttestationDigestInfo` (with `revoked: true`).
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — after validating `limit`, reads an empty append log before `init` and returns an empty `Vec`.
+
+#### Pagination limits and error behaviour
+
+- **Page size cap:** `MAX_ATTESTATION_READ_PAGE = 20`.
+- **Zero limit:** `limit == 0` emits [`EscrowError::AttestationReadLimitZero`] (code `57`).
+- **Over-limit:** `limit > MAX_ATTESTATION_READ_PAGE` emits [`EscrowError::AttestationReadLimitTooLarge`] (code `58`) rather than silently clamping.
+- **Empty `Vec`:** Returned when `limit` is in `1..=20` and `start >= log.len()`, the log is empty, or no entries in the scanned window `[start, min(start + limit, log.len()))` are revoked.
+- **Return element type:** `AttestationDigestInfo` (`digest: BytesN<32>`, `revoked: true`).
+
+---
+
+### `get_attestation_limit() → u32`
+
+**Storage key:** `DataKey::AttestationLimit` (instance)  
+**Signature:** `pub fn get_attestation_limit(env: Env) -> u32`
+
+Returns the configured maximum number of entries permitted in the attestation append log.
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — returns `DEFAULT_ATTESTATION_LIMIT` (`32`) when `DataKey::AttestationLimit` is absent.
+
+**Return value:** `u32` limit in `[MIN_ATTESTATION_LIMIT, MAX_ATTESTATION_LIMIT]` (`[1, 32]`), defaulting to `32`.
+
+---
+
+### `get_withdraw_requirements() → (bool, bool)`
+
+**Storage keys:** `DataKey::RequireAttestationForWithdraw` (instance), `DataKey::PrimaryAttestationHash` (instance)  
+**Signature:** `pub fn get_withdraw_requirements(env: Env) -> (bool, bool)`
+
+Returns the attestation withdrawal-gate configuration and whether a primary attestation hash is currently bound.
+
+**Authorization:** None — pure read; no state mutation.  
+**Requires initialization:** No — returns `(false, false)` before `init`.
+
+**Return value:** `(attestation_required, attestation_bound)` where:
+- `attestation_required` (`bool`) — `true` when `DataKey::RequireAttestationForWithdraw` is `true` (defaults to `false` when absent).
+- `attestation_bound` (`bool`) — `true` when `DataKey::PrimaryAttestationHash` is present in instance storage.
