@@ -75,6 +75,7 @@ mod attestor;
 mod auth_matrix;
 mod batch_budget;
 mod cap_validation;
+mod claim_statuses;
 mod collateral_lock;
 mod collateral_state_view;
 mod collateral_version_view;
