@@ -154,11 +154,11 @@ pub fn transfer_funding_token_with_balance_checks(
 /// 3. Records post-transfer balances and calculates exact deltas
 /// 4. Asserts:
 ///    - Recipient delta equals exactly `amount`
-///    - Sender delta is non-positive (sender spent at least some tokens)
+///    - Sender delta equals exactly `amount`
 ///
 /// The invariants enforced ensure mathematical conservation of value and detect:
 /// - Fee-on-transfer tokens (recipient delta < amount)
-/// - Rebasing/malicious tokens (recipient delta != amount or sender delta > 0)
+/// - Rebasing/malicious tokens (recipient delta != amount or sender delta != amount)
 /// - Balance manipulation or integration bugs
 ///
 /// # Arguments
@@ -216,7 +216,7 @@ pub fn transfer_into_escrow_with_balance_checks(
     );
     ensure(
         env,
-        spent >= 0, // sender delta is non-positive (sender spent at least some tokens)
+        spent == amount,
         EscrowError::SenderBalanceDeltaMismatch,
     );
 }

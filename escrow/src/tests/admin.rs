@@ -2763,34 +2763,64 @@ fn test_rebind_registry_ref_requires_admin_auth() {
 /// any settlement-critical outcome. The registry hint is a discoverability pointer only —
 /// it confers no control over escrow funds, settlement, or authorization.
 ///
-/// This test verifies:
+/// Registry mutations are permitted while the escrow is still un-funded
+/// (`funded_amount == 0`). This test verifies:
 /// 1. Binding a registry address does not change `funded_amount` or escrow status.
-/// 2. Clearing the registry (both via `rebind_registry_ref(None)` and `clear_registry_ref`)
-///    does not affect settlement eligibility or the settled status.
-/// 3. The registry pointer can be freely mutated without touching the fund flow.
+/// 2. Rebinding and clearing (both via `rebind_registry_ref(None)` and `clear_registry_ref`)
+///    emit the exact `RegistryRefRebound` payload and leave the escrow snapshot untouched.
+/// 3. Funding and settling a rebound/cleared escrow produces the same outcomes as an
+///    identically configured escrow whose registry pointer is never mutated.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_registry_ref_does_not_affect_settlement_or_funding() {
     use soroban_sdk::testutils::Events as _;
 
     let env = Env::default();
     env.mock_all_auths();
-    let (client, admin, sme) = setup(&env);
-    let contract_id = client.address.clone();
 
+    let admin = Address::generate(&env);
+    let sme = Address::generate(&env);
+    let investor = Address::generate(&env);
+    let funding_token = Address::generate(&env);
+    let treasury = Address::generate(&env);
     let registry = Address::generate(&env);
+    let registry2 = Address::generate(&env);
 
-    // Init with no registry reference.
-    client.init(
+    let baseline = deploy(&env);
+    let rebound = deploy(&env);
+    let rebound_id = rebound.address.clone();
+
+    // Both escrows start from identical configuration; only `rebound` has its registry
+    // pointer mutated before funding.
+    baseline.init(
         &admin,
         &soroban_sdk::String::from_str(&env, "REG_NOFUND"),
         &sme,
         &TARGET,
         &800i64,
         &0u64,
-        &Address::generate(&env),
+        &funding_token,
         &None,
-        &Address::generate(&env),
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None::<i64>,
+    );
+    rebound.init(
+        &admin,
+        &soroban_sdk::String::from_str(&env, "REG_NOFUND"),
+        &sme,
+        &TARGET,
+        &800i64,
+        &0u64,
+        &funding_token,
+        &None,
+        &treasury,
         &None,
         &None,
         &None,
@@ -2802,67 +2832,99 @@ fn test_registry_ref_does_not_affect_settlement_or_funding() {
         &None::<i64>,
     );
 
-    // Confirm no registry at init.
-    assert_eq!(client.get_registry_ref(), None);
+    let invoice_id = rebound.get_escrow().invoice_id.clone();
+    assert_eq!(baseline.get_escrow().invoice_id, invoice_id);
+    assert_eq!(rebound.get_registry_ref(), None);
 
-    // Fund the escrow.
-    let investor = Address::generate(&env);
-    client.fund(&investor, &TARGET);
-    let funded_before = client.get_escrow().funded_amount;
-
-    // Bind a registry reference — funded_amount must be unchanged.
-    client.rebind_registry_ref(&Some(registry.clone()));
-    assert_eq!(client.get_registry_ref(), Some(registry.clone()));
+    // Bind a registry while the escrow is open and un-funded.
+    rebound.rebind_registry_ref(&Some(registry.clone()));
+    let events = env.events().all();
     assert_eq!(
-        client.get_escrow().funded_amount,
-        funded_before,
-        "binding a registry ref must not change funded_amount"
+        events.events().last().unwrap().clone(),
+        RegistryRefRebound {
+            name: Symbol::new(&env, "reg_rebind"),
+            invoice_id: invoice_id.clone(),
+            registry: Some(registry.clone()),
+        }
+        .to_xdr(&env, &rebound_id),
+        "rebind must emit RegistryRefRebound with Some(registry)"
     );
+    assert_eq!(rebound.get_registry_ref(), Some(registry));
+    assert_eq!(rebound.get_escrow().funded_amount, 0);
+    assert_eq!(rebound.get_escrow().status, 0);
+    assert_eq!(rebound.get_escrow(), baseline.get_escrow());
 
-    // Change to a different registry — still no fund change.
-    let registry2 = Address::generate(&env);
-    client.rebind_registry_ref(&Some(registry2.clone()));
-    assert_eq!(client.get_registry_ref(), Some(registry2.clone()));
+    // Clear directly through rebind_registry_ref(None).
+    rebound.rebind_registry_ref(&None);
+    let events = env.events().all();
     assert_eq!(
-        client.get_escrow().funded_amount,
-        funded_before,
-        "rebinding registry ref must not change funded_amount"
+        events.events().last().unwrap().clone(),
+        RegistryRefRebound {
+            name: Symbol::new(&env, "reg_rebind"),
+            invoice_id: invoice_id.clone(),
+            registry: None,
+        }
+        .to_xdr(&env, &rebound_id),
+        "rebind(None) must emit RegistryRefRebound with None"
     );
+    assert_eq!(rebound.get_registry_ref(), None);
+    assert_eq!(rebound.get_escrow().funded_amount, 0);
+    assert_eq!(rebound.get_escrow().status, 0);
 
-    // Clear via rebind_registry_ref(None) — still fully funded.
-    client.rebind_registry_ref(&None);
-    assert_eq!(client.get_registry_ref(), None);
+    // Rebind again, then clear via clear_registry_ref().
+    rebound.rebind_registry_ref(&Some(registry2.clone()));
+    let events = env.events().all();
     assert_eq!(
-        client.get_escrow().funded_amount,
-        funded_before,
-        "clearing registry ref must not change funded_amount"
+        events.events().last().unwrap().clone(),
+        RegistryRefRebound {
+            name: Symbol::new(&env, "reg_rebind"),
+            invoice_id: invoice_id.clone(),
+            registry: Some(registry2.clone()),
+        }
+        .to_xdr(&env, &rebound_id),
+        "rebind must emit RegistryRefRebound with the new registry"
     );
+    assert_eq!(rebound.get_registry_ref(), Some(registry2));
 
-    // Rebind once more then clear via clear_registry_ref — funded_amount unchanged.
-    client.rebind_registry_ref(&Some(registry.clone()));
-    client.clear_registry_ref();
-    assert_eq!(client.get_registry_ref(), None);
+    rebound.clear_registry_ref();
+    let events = env.events().all();
     assert_eq!(
-        client.get_escrow().funded_amount,
-        funded_before,
-        "clear_registry_ref must not change funded_amount"
+        events.events().last().unwrap().clone(),
+        RegistryRefRebound {
+            name: Symbol::new(&env, "reg_rebind"),
+            invoice_id: invoice_id.clone(),
+            registry: None,
+        }
+        .to_xdr(&env, &rebound_id),
+        "clear_registry_ref must emit RegistryRefRebound with None"
     );
+    assert_eq!(rebound.get_registry_ref(), None);
+    assert_eq!(rebound.get_escrow().funded_amount, 0);
+    assert_eq!(rebound.get_escrow().status, 0);
+    assert_eq!(rebound.get_escrow(), baseline.get_escrow());
 
-    // Verify that every RegistryRefRebound event has a non-authority payload:
-    // no settlement-critical fields (amount, status) are present in the event.
-    let all_events = env.events().all();
-    let invoice_id = client.get_escrow().invoice_id.clone();
-    let last = all_events.events().last().unwrap().clone();
-    let expected_clear = crate::RegistryRefRebound {
-        name: Symbol::new(&env, "reg_rebind"),
-        invoice_id,
-        registry: None,
-    }
-    .to_xdr(&env, &contract_id);
+    // Funding outcome must be identical with and without the registry mutations.
+    let rebound_funded = rebound.fund(&investor, &TARGET);
+    let baseline_funded = baseline.fund(&investor, &TARGET);
+
+    assert_eq!(rebound_funded.funded_amount, TARGET);
+    assert_eq!(rebound_funded.status, 1);
+    assert_eq!(rebound_funded, baseline_funded);
+    assert_eq!(rebound.get_registry_ref(), None);
+
+    // Settlement outcome must also be identical.
+    env.ledger().set_timestamp(42);
+    let baseline_settled = baseline.settle();
+    let rebound_settled = rebound.settle();
+
+    assert_eq!(rebound_settled, baseline_settled);
+    assert_eq!(rebound_settled.escrow.status, 2);
+    assert_eq!(rebound_settled.escrow.funded_amount, TARGET);
     assert_eq!(
-        last, expected_clear,
-        "last event must be reg_rebind with None"
+        rebound_settled.settle_pool,
+        TARGET + (TARGET * 800 / 10_000)
     );
+    assert_eq!(rebound.get_registry_ref(), None);
 }
 
 fn test_error_code_uniqueness() {
@@ -2957,6 +3019,7 @@ fn test_error_code_uniqueness() {
         EscrowError::FloorLowerNotOpen as u32,
         EscrowError::NewFloorNotLower as u32,
         EscrowError::NewFloorNotPositive as u32,
+        EscrowError::PrincipalNegative as u32,
     ];
     for code in codes.iter() {
         assert!(

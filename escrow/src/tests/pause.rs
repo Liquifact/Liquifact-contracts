@@ -375,7 +375,8 @@ fn set_paused_by_admin_succeeds() {
 fn get_paused_at_tracks_pause_lifecycle() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    init_open(&client, &env, &admin, &sme, "PAU015-1");
+    // was: init_open(&client, &env, &admin, &sme, "PAU015-1");
+init_open(&client, &env, &admin, &sme, "PAU015_1");
 
     assert_eq!(client.get_paused_at(), None);
 
@@ -391,7 +392,8 @@ fn get_paused_at_tracks_pause_lifecycle() {
 fn get_pause_remaining_secs_none_without_bounded_active_pause() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    init_open(&client, &env, &admin, &sme, "PAU015-2");
+    // was: init_open(&client, &env, &admin, &sme, "PAU015-2");
+init_open(&client, &env, &admin, &sme, "PAU015_2");
 
     assert_eq!(client.get_pause_remaining_secs(), None);
 
@@ -423,7 +425,8 @@ fn get_pause_remaining_secs_none_without_bounded_active_pause() {
 fn get_pause_remaining_secs_counts_down_and_expires_at_boundary() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    init_open(&client, &env, &admin, &sme, "PAU015-3");
+    // was: init_open(&client, &env, &admin, &sme, "PAU015-3");
+init_open(&client, &env, &admin, &sme, "PAU015_3");
 
     client.set_pause_max_duration(&MIN_PAUSE_MAX_DURATION_SECS);
     env.ledger().with_mut(|li| li.timestamp = 1_000);

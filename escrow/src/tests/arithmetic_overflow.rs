@@ -11,19 +11,23 @@
 //! # Layout
 //! | Section | Errors exercised |
 //! |---------|-----------------|
-//! | `fund` overflow | 105, 110 |
-//! | `fund_with_commitment` claim-time overflow | 109 |
-//! | `settle` / `compute_investor_payout` overflow | 129 |
-//! | `withdraw` fee arithmetic | 216, 217 |
-//! | `unfund` over-withdrawal | 221 |
+//! | `fund` overflow | `FundedAmountExceedsSafeEnvelope` (268) |
+//! | `fund_with_commitment` claim-time overflow | `InvestorClaimTimeOverflow` (109) |
+//! | `settle` / `compute_investor_payout` overflow | `ComputePayoutArithmeticOverflow` (129) — safe at `MAX_INVOICE_AMOUNT` |
+//! | `withdraw` fee arithmetic | `WithdrawFeeArithmeticOverflow` (216), `WithdrawNetArithmeticUnderflow` (217) — safe bounds |
+//! | `unfund` over-withdrawal | `OverWithdrawal` (221) |
 //! | `refund` / `DistributedPrincipal` saturating | no error — safe |
-//! | `paused_active` expiry overflow | safe — fail-open |
-//! | `validate_maturity_bounds` saturating | safe — no wrap |
+//! | `paused_active` expiry overflow | safe — fail-closed (stays paused) |
+//! | `validate_maturity_bounds` saturating | `MaturityExceedsMaxHorizon` (167); safe — no wrap |
+//! | `MAX_INVOICE_AMOUNT` boundary | `AmountExceedsMax` (14), `AmountMustBePositive` (1) |
 
 // Bring in the shared test helpers (setup, free_addresses, install_stellar_asset_token,
 // assert_contract_error, StellarTestToken, deploy, etc.) plus all re-exported types.
 use super::*;
-use crate::{LiquifactEscrow, MAX_INVOICE_AMOUNT, MIN_PAUSE_MAX_DURATION_SECS};
+use crate::{
+    EscrowError, LiquifactEscrow, PauseReason, PauseScope, MAX_INVOICE_AMOUNT,
+    MIN_PAUSE_MAX_DURATION_SECS,
+};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     Address, Env, InvokeError, String,
@@ -113,45 +117,25 @@ fn setup_no_token(
 }
 
 // ===========================================================================
-// Section 1 — fund: InvestorContributionOverflow (105) and FundedAmountOverflow (110)
+// Section 1 — fund: FundedAmountExceedsSafeEnvelope (268)
 // ===========================================================================
 
-/// A single investor whose accumulated contribution would overflow `i128` is
-/// rejected with `InvestorContributionOverflow` (105).
+/// A second investor pushing `funded_amount` past `MAX_INVOICE_AMOUNT` is
+/// rejected with `FundedAmountExceedsSafeEnvelope` (268), before the
+/// `checked_add` backstop `FundedAmountOverflow` (110) can be reached.
 ///
-/// Setup: init with `MAX_INVOICE_AMOUNT` target, fund the investor with
-/// `MAX_INVOICE_AMOUNT`, then attempt a second fund of `1`.  The stored
-/// contribution `MAX_INVOICE_AMOUNT + 1` overflows `i128`… except
-/// `MAX_INVOICE_AMOUNT = i64::MAX < i128::MAX / 2`, so the per-investor
-/// accumulation alone won't overflow.  Instead we push the *investor*
-/// contribution above `i128::MAX` by first crediting `i128::MAX - 1` directly
-/// via back-to-back funds (target is set large enough) and then adding 2 more.
-///
-/// Because `MAX_INVOICE_AMOUNT` caps the escrow `amount`, we use two separate
-/// investors to park `MAX_INVOICE_AMOUNT - 1` in `funded_amount`, then have the
-/// *same* investor accumulate near `i128::MAX` via repeated small funds that
-/// collectively exceed `i128::MAX`.  The simplest approach is: init with
-/// `MAX_INVOICE_AMOUNT` target (the cap), fund investor_a with
-/// `MAX_INVOICE_AMOUNT - 1`, then have investor_a add `2` — the escrow's
-/// `funded_amount` would exceed the target but the contribution check fires
-/// first on the second call because `(MAX_INVOICE_AMOUNT - 1) + 2 =
-/// MAX_INVOICE_AMOUNT + 1` which is still `< i128::MAX`.
-///
-/// To actually hit InvestorContributionOverflow we need a *single* investor
-/// whose running total would exceed `i128::MAX`.  That requires a target bigger
-/// than `MAX_INVOICE_AMOUNT`, which init rejects.  So instead we use the
-/// FundedAmountOverflow path (error 110) which *is* reachable through the two-
-/// investor scenario, and keep the per-investor overflow test via the
-/// `try_fund` approach below.
+/// Setup: init with `MAX_INVOICE_AMOUNT` target, fund investor A with
+/// `MAX_INVOICE_AMOUNT - 1`, then attempt investor B funding `2`.  The
+/// resulting `MAX_INVOICE_AMOUNT + 1` still fits in `i128`, so the safe
+/// envelope guard rejects it.
 #[test]
 fn fund_funded_amount_overflow_is_rejected_with_typed_error() {
     // Two investors: A funds MAX_INVOICE_AMOUNT - 1, then B tries to add 2.
-    // funded_amount would become MAX_INVOICE_AMOUNT + 1 which overflows the
-    // FundedAmountOverflow guard (110) because the escrow target is
-    // MAX_INVOICE_AMOUNT and the contract accumulates checked_add on
-    // funded_amount.
+    // funded_amount would become MAX_INVOICE_AMOUNT + 1, which exceeds the
+    // safe funding envelope (MAX_INVOICE_AMOUNT) and is rejected before the
+    // checked_add backstop (FundedAmountOverflow, 110) is reached.
     let env = Env::default();
-    let (client, _id, _sme) = setup_no_token(
+    let (client, _id, _sme, sac) = setup_with_token(
         &env,
         "OVF110",
         MAX_INVOICE_AMOUNT,
@@ -163,22 +147,24 @@ fn fund_funded_amount_overflow_is_rejected_with_typed_error() {
     let investor_a = Address::generate(&env);
     let investor_b = Address::generate(&env);
 
+    sac.stellar.mint(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
+
     // First fund: MAX_INVOICE_AMOUNT - 1  (escrow stays open, target not met)
     client.fund(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
 
-    // Second fund: amount=2 → funded_amount would be MAX_INVOICE_AMOUNT + 1.
-    // checked_add overflows → FundedAmountOverflow (110).
+    // Second fund: amount=2 -> funded_amount would be MAX_INVOICE_AMOUNT + 1.
+    // The safe-envelope guard rejects it with FundedAmountExceedsSafeEnvelope (268).
     assert_contract_error(
         client.try_fund(&investor_b, &2i128),
-        EscrowError::FundedAmountOverflow,
+        EscrowError::FundedAmountExceedsSafeEnvelope,
     );
 }
 
-/// State is NOT mutated when FundedAmountOverflow fires.
+/// State is NOT mutated when FundedAmountExceedsSafeEnvelope fires.
 #[test]
 fn fund_funded_amount_overflow_does_not_mutate_state() {
     let env = Env::default();
-    let (client, _id, _sme) = setup_no_token(
+    let (client, _id, _sme, sac) = setup_with_token(
         &env,
         "OVF110B",
         MAX_INVOICE_AMOUNT,
@@ -190,10 +176,12 @@ fn fund_funded_amount_overflow_does_not_mutate_state() {
     let investor_a = Address::generate(&env);
     let investor_b = Address::generate(&env);
 
+    sac.stellar.mint(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
+
     client.fund(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
     let before = client.get_escrow();
 
-    // Overflowing call — must fail.
+    // Envelope-violating call — must fail.
     let _ = client.try_fund(&investor_b, &2i128);
 
     let after = client.get_escrow();
@@ -206,7 +194,8 @@ fn fund_funded_amount_overflow_does_not_mutate_state() {
 /// Investor A funds MAX_INVOICE_AMOUNT - 1; same investor tries to add 2 more.
 /// Per-investor accumulation: (MAX_INVOICE_AMOUNT - 1) + 2 = MAX_INVOICE_AMOUNT + 1.
 /// This is below i128::MAX, so it will NOT overflow i128.  Instead it exceeds
-/// MAX_INVOICE_AMOUNT as funded_amount, which triggers FundedAmountOverflow (110).
+/// MAX_INVOICE_AMOUNT as funded_amount, which triggers
+/// FundedAmountExceedsSafeEnvelope (268).
 /// This test documents the boundary: InvestorContributionOverflow only fires
 /// when the *per-investor* sum overflows i128, which is not reachable through
 /// the normal API because init rejects targets > MAX_INVOICE_AMOUNT.
@@ -216,7 +205,7 @@ fn fund_single_investor_near_max_does_not_overflow_i128() {
     // would be 2^64 - 2, still well below i128::MAX (2^127 - 1).
     // So per-investor overflow is arithmetically impossible through the API.
     let env = Env::default();
-    let (client, _id, _sme) = setup_no_token(
+    let (client, _id, _sme, sac) = setup_with_token(
         &env,
         "OVF105",
         MAX_INVOICE_AMOUNT,
@@ -226,6 +215,7 @@ fn fund_single_investor_near_max_does_not_overflow_i128() {
     );
 
     let investor = Address::generate(&env);
+    sac.stellar.mint(&investor, &MAX_INVOICE_AMOUNT);
     // Fund with the full MAX_INVOICE_AMOUNT in one call — this hits funded_amount == target
     // and status transitions to 1 (funded).  No arithmetic error.
     let result = client.fund(&investor, &MAX_INVOICE_AMOUNT);
@@ -238,7 +228,7 @@ fn fund_single_investor_near_max_does_not_overflow_i128() {
 #[test]
 fn fund_with_commitment_at_max_invoice_amount_succeeds() {
     let env = Env::default();
-    let (client, _id, _sme) = setup_no_token(
+    let (client, _id, _sme, sac) = setup_with_token(
         &env,
         "OVF105C",
         MAX_INVOICE_AMOUNT,
@@ -248,16 +238,17 @@ fn fund_with_commitment_at_max_invoice_amount_succeeds() {
     );
 
     let investor = Address::generate(&env);
+    sac.stellar.mint(&investor, &MAX_INVOICE_AMOUNT);
     let result = client.fund_with_commitment(&investor, &MAX_INVOICE_AMOUNT, &0u64);
     assert_eq!(result.funded_amount, MAX_INVOICE_AMOUNT);
     assert_eq!(result.status, 1);
 }
 
-/// Two investors together overflow funded_amount via fund_with_commitment.
+/// Two investors together exceed the safe funding envelope via fund_with_commitment.
 #[test]
 fn fund_with_commitment_funded_amount_overflow_rejected() {
     let env = Env::default();
-    let (client, _id, _sme) = setup_no_token(
+    let (client, _id, _sme, sac) = setup_with_token(
         &env,
         "OVF110C",
         MAX_INVOICE_AMOUNT,
@@ -269,11 +260,12 @@ fn fund_with_commitment_funded_amount_overflow_rejected() {
     let investor_a = Address::generate(&env);
     let investor_b = Address::generate(&env);
 
+    sac.stellar.mint(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
     client.fund(&investor_a, &(MAX_INVOICE_AMOUNT - 1));
 
     assert_contract_error(
         client.try_fund_with_commitment(&investor_b, &2i128, &0u64),
-        EscrowError::FundedAmountOverflow,
+        EscrowError::FundedAmountExceedsSafeEnvelope,
     );
 }
 
@@ -404,8 +396,10 @@ fn compute_payout_max_invoice_amount_max_yield_does_not_overflow() {
     );
 
     let investor = Address::generate(&env);
-    // Mint tokens so transfer_funding_token_with_balance_checks passes.
+    // Mint tokens so the funding transfer passes, and pre-fund the SME coupon
+    // shortfall that settle() pulls into the contract before opening claims.
     sac.stellar.mint(&investor, &MAX_INVOICE_AMOUNT);
+    sac.stellar.mint(&sme, &MAX_INVOICE_AMOUNT);
     client.fund(&investor, &MAX_INVOICE_AMOUNT);
     client.settle();
 
@@ -507,6 +501,7 @@ fn compute_payout_two_investors_at_max_principal_max_yield() {
     // Fund half each; second fund crosses the target, status → 1.
     sac.stellar.mint(&investor_a, &half);
     sac.stellar.mint(&investor_b, &(MAX_INVOICE_AMOUNT - half));
+    sac.stellar.mint(&sme, &MAX_INVOICE_AMOUNT);
     client.fund(&investor_a, &half);
     client.fund(&investor_b, &(MAX_INVOICE_AMOUNT - half));
     client.settle();
@@ -573,7 +568,6 @@ fn withdraw_fee_at_max_invoice_amount_and_max_fee_bps_does_not_overflow() {
     let investor = Address::generate(&env);
     sac.stellar.mint(&investor, &MAX_INVOICE_AMOUNT);
     client.fund(&investor, &MAX_INVOICE_AMOUNT);
-    client.settle();
 
     // Mint the contract balance so withdraw can transfer.
     sac.stellar.mint(&id, &MAX_INVOICE_AMOUNT);
@@ -624,7 +618,6 @@ fn withdraw_fee_split_at_half_fee_bps_is_exact() {
     let investor = Address::generate(&env);
     sac.stellar.mint(&investor, &principal);
     client.fund(&investor, &principal);
-    client.settle();
 
     sac.stellar.mint(&id, &principal);
 
@@ -673,7 +666,6 @@ fn withdraw_zero_fee_bps_full_principal_to_sme() {
     let investor = Address::generate(&env);
     sac.stellar.mint(&investor, &principal);
     client.fund(&investor, &principal);
-    client.settle();
     sac.stellar.mint(&id, &principal);
 
     client.withdraw();
@@ -757,12 +749,14 @@ fn unfund_exact_contribution_succeeds() {
     let sme = Address::generate(&env);
     let treasury = Address::generate(&env);
     let amount = 1_000_000i128;
+    // Keep the escrow open (status 0) so unfund is permitted: target > contribution.
+    let target = amount * 2;
 
     client.init(
         &admin,
         &String::from_str(&env, "UNF_OK"),
         &sme,
-        &amount,
+        &target,
         &0i64,
         &0u64,
         &sac.id,
@@ -821,7 +815,9 @@ fn distributed_principal_saturating_add_never_wraps_on_refund() {
     let treasury = Address::generate(&env);
 
     let contribution = 1_000_000i128;
-    let target = contribution * 3; // need 3 investors to fund
+    // target exceeds the total contributed (3 investors) so the escrow stays
+    // open (status 0) and can be cancelled for refunds.
+    let target = contribution * 3 + 1;
 
     client.init(
         &admin,
@@ -863,7 +859,7 @@ fn distributed_principal_saturating_add_never_wraps_on_refund() {
         let stored = client.get_distributed_principal();
         assert_eq!(stored, running, "DistributedPrincipal after each refund");
     }
-    assert_eq!(running, target);
+    assert_eq!(running, contribution * 3);
 }
 
 /// withdraw() also uses saturating_add for DistributedPrincipal.
@@ -903,7 +899,6 @@ fn distributed_principal_saturating_add_on_withdraw_at_max() {
     let investor = Address::generate(&env);
     sac.stellar.mint(&investor, &MAX_INVOICE_AMOUNT);
     client.fund(&investor, &MAX_INVOICE_AMOUNT);
-    client.settle();
     // Mint contract balance so withdraw can transfer.
     sac.stellar.mint(&id, &MAX_INVOICE_AMOUNT);
     client.withdraw();

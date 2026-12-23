@@ -40,6 +40,13 @@ set_legal_hold(active: bool)
     └─ storage().instance().set(DataKey::LegalHold, active)
     └─ emits LegalHoldChanged { active: 1 | 0 }
 
+set_legal_hold_clear_delay(delay: u64)
+    └─ escrow.admin.require_auth()
+    └─ rejects delay > MAX_LEGAL_HOLD_CLEAR_DELAY_SECS (30 days)
+    └─ rejects while a clear request is pending (LegalHoldClearableAt is set)
+    └─ delay == 0 removes DataKey::LegalHoldClearDelay; otherwise stores it
+    └─ emits LegalHoldClearDelayUpdated { old_delay, new_delay } (no-op silent)
+
 request_clear_legal_hold()
     └─ escrow.admin.require_auth()
     └─ storage().instance().set(DataKey::LegalHoldClearableAt, now + delay)
@@ -71,8 +78,19 @@ Key properties:
 
 ## Timing window: delay semantics and typed errors
 
-When `legal_hold_clear_delay` is set to a non-zero value at `init`, the
-two-step clear sequence becomes mandatory:
+When `legal_hold_clear_delay` is set to a non-zero value at `init` or updated via
+the admin-only `set_legal_hold_clear_delay(delay)`, the two-step clear sequence
+becomes mandatory:
+
+`set_legal_hold_clear_delay` enforces an upper bound of
+`MAX_LEGAL_HOLD_CLEAR_DELAY_SECS` (30 days = 2,592,000 seconds) so
+`now + delay` in `request_clear_legal_hold` cannot overflow. Passing `0` removes
+`DataKey::LegalHoldClearDelay` (no delay). Changing the delay while a clear
+request is pending (`get_legal_hold_clearable_at` is `Some`) is rejected with
+`LegalHoldClearPending` (319) so an in-flight delay cannot be shortened; cancel
+the pending request with `cancel_clear_legal_hold` first. Successfully changing
+the value emits `LegalHoldClearDelayUpdated { old_delay, new_delay }`; setting
+the current value is a silent no-op.
 
 ```
 Step 1  request_clear_legal_hold()
@@ -91,6 +109,8 @@ Step 2  set_legal_hold(false)   (or clear_legal_hold())
 | `set_legal_hold(false)` without a prior `request_clear_legal_hold` | `LegalHoldClearRequestMissing` (150) |
 | `now < clearable_at` — delay has not elapsed | `LegalHoldClearNotReady` (151) |
 | `now + delay` overflows a `u64` in `request_clear_legal_hold` | `LegalHoldClearDelayOverflow` (152) |
+| `set_legal_hold_clear_delay` called while a clear request is pending | `LegalHoldClearPending` (319) |
+| `set_legal_hold_clear_delay` delay above `MAX_LEGAL_HOLD_CLEAR_DELAY_SECS` (30 days) | `LegalHoldClearDelayOutOfRange` (320) |
 
 **Boundary condition:** the check is `now >= clearable_at` (inclusive). At
 exactly `clearable_at`, the clear is accepted. One ledger-second before it, the
@@ -241,3 +261,10 @@ The matrix in `escrow/src/tests/legal_hold.rs` covers:
 13. Non-gated ops (`update_maturity`, `propose_admin`, `accept_admin`, getters) are not blocked.
 14. Claim idempotency survives a hold toggle.
 15. Single hold toggle blocks all gated entrypoints in separate escrows.
+
+`escrow/src/tests/legal_hold_delay_setter.rs` covers the
+`set_legal_hold_clear_delay` admin setter: set/change/zero, non-admin rejection,
+rejection while a clear request is pending, above-bound rejection, event
+emission with old/new values (and silence for a no-op), and that a subsequent
+`request_clear_legal_hold` + `clear_legal_hold_after_delay` honours the new
+delay.

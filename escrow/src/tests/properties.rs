@@ -2,6 +2,49 @@ use super::*;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
+#[test]
+fn principal_plus_yield_uses_floor_rounding() {
+    let env = Env::default();
+    assert_eq!(
+        crate::calculate_principal_plus_yield(&env, 10_000, 800),
+        10_800
+    );
+    assert_eq!(
+        crate::calculate_principal_plus_yield(&env, 1, 9_999),
+        1
+    );
+}
+
+proptest! {
+    #[test]
+    fn prop_principal_plus_yield_matches_floor_formula(
+        principal in 0i128..=i128::MAX / 10_000,
+        yield_bps in 0i64..=10_000,
+    ) {
+        let env = Env::default();
+        let payout = crate::calculate_principal_plus_yield(&env, principal, yield_bps);
+        let expected = principal + principal * yield_bps as i128 / 10_000;
+
+        prop_assert!(payout >= principal);
+        prop_assert_eq!(payout, expected);
+    }
+}
+
+#[test]
+fn principal_plus_yield_rejects_invalid_inputs_and_overflow() {
+    let env = Env::default();
+    let contract_id = env.register(LiquifactEscrow, ());
+
+    for (principal, yield_bps) in [(-1, 0), (1, -1), (1, 10_001), (i128::MAX, 1)] {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.as_contract(&contract_id, || {
+                crate::calculate_principal_plus_yield(&env, principal, yield_bps)
+            });
+        }));
+        assert!(result.is_err());
+    }
+}
+
 proptest! {
     #[test]
     fn prop_funded_amount_non_decreasing(

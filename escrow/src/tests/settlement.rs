@@ -810,23 +810,21 @@ fn settle_on_withdrawn_escrow_panics() {
 }
 
 /// `sweep_terminal_dust` must reject open/funded escrows before terminal state.
-// HostError wraps contract panic; expected substring not matched in outer message.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic(expected = "dust sweep only in terminal states (settled, withdrawn, or cancelled)")]
 fn sweep_terminal_dust_before_terminal_state_panics() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
     default_init(&client, &env, &admin, &sme);
-    let investor = settle_escrow(&client, &env);
 
-    client.claim_investor_payout(&investor);
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
+    );
 
-    let contract_events = env.events().all();
-    let events = contract_events.events();
-    assert!(
-        !events.is_empty(),
-        "claim must emit InvestorPayoutClaimed event"
+    fund_to_target(&client, &env);
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
     );
 }
 
@@ -960,38 +958,16 @@ fn test_sweep_terminal_dust_after_withdraw_and_ledger_tick() {
     assert_eq!(swept, 333i128);
 }
 
-// HostError wraps contract panic; expected substring not matched.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic]
 fn test_sweep_rejected_when_open() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    let investor = Address::generate(&env);
-    client.init(
-        &admin,
-        &String::from_str(&env, "SW003"),
-        &sme,
-        &TARGET,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
+    default_init(&client, &env, &admin, &sme);
+
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&1i128),
+        EscrowError::DustSweepNotTerminal,
     );
-    client.fund(&investor, &1_000i128);
-    client.settle();
-    client.claim_investor_payout(&investor);
-    assert!(client.is_investor_claimed(&investor));
 }
 
 #[test]
@@ -1026,70 +1002,59 @@ fn test_sweep_blocked_under_legal_hold() {
     client.sweep_terminal_dust(&1i128);
 }
 
-// HostError wraps contract panic; expected substring not matched.
-#[ignore = "HostError wraps contract panic; expected substring not matched"]
 #[test]
-#[should_panic]
 fn test_sweep_rejects_amount_above_dust_cap() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    let investor = Address::generate(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "SW005"),
-        &sme,
-        &TARGET,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
+    default_init(&client, &env, &admin, &sme);
+
+    assert_contract_error(
+        client.try_sweep_terminal_dust(&(MAX_DUST_SWEEP_AMOUNT + 1)),
+        EscrowError::SweepAmountExceedsMax,
     );
-    client.fund(&investor, &1_000i128);
-    // status == 1 (funded), not settled — must panic
-    client.claim_investor_payout(&investor);
 }
 
-// Body calls claim_investor_payout for a stranger (panics); no #[should_panic].
-#[ignore = "body tests non-participant claim, not dust sweep capping; panics without #[should_panic]"]
+/// `sweep_terminal_dust` must cap the swept amount at the contract's funding-token balance.
+///
+/// Scenario: a real SAC-backed escrow is funded to target and withdrawn, so
+/// `status == 3` (terminal) and the contract's token balance is zero. A small
+/// known residue is then minted straight to the escrow contract. The sweep
+/// request exceeds that residue but stays within [`MAX_DUST_SWEEP_AMOUNT`], so
+/// `amount.min(balance)` must clamp the transfer to the residue: the returned
+/// swept amount equals the residue, the contract balance drops to zero, and the
+/// treasury balance grows by exactly the residue.
 #[test]
 fn test_sweep_caps_at_contract_balance() {
     let env = Env::default();
-    let (client, admin, sme) = setup(&env);
+    let (client, token, contract_id, treasury) = setup_claim_env(&env, "SW006", TARGET, 800i64);
+
+    // Fund to target with a real SAC token, then withdraw: the SME payout drains
+    // the contract balance and leaves the escrow in terminal status 3.
     let investor = Address::generate(&env);
-    let stranger = Address::generate(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "SW006"),
-        &sme,
-        &1_000i128,
-        &100i64,
-        &0u64,
-        &Address::generate(&env),
-        &None,
-        &Address::generate(&env),
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None::<i64>,
-    );
-    client.fund(&investor, &1_000i128);
-    client.settle();
-    client.claim_investor_payout(&stranger); // must panic — no contribution
+    token.stellar.mint(&investor, &TARGET);
+    client.fund(&investor, &TARGET);
+    client.withdraw();
+    assert_eq!(client.get_escrow().status, 3u32);
+
+    // Terminal residue: mint a small known amount straight to the escrow contract.
+    let residue: i128 = 25;
+    token.stellar.mint(&contract_id, &residue);
+
+    // Request more than the balance, but within the MAX_DUST_SWEEP_AMOUNT cap.
+    let requested = residue + 1_000;
+    assert!(requested > residue);
+    assert!(requested <= MAX_DUST_SWEEP_AMOUNT);
+
+    // Balances before the sweep.
+    assert_eq!(token.token.balance(&contract_id), residue);
+    assert_eq!(token.token.balance(&treasury), 0);
+
+    let swept = client.sweep_terminal_dust(&requested);
+
+    // Only the residue may move, regardless of the larger requested amount.
+    assert_eq!(swept, residue);
+    assert_eq!(token.token.balance(&contract_id), 0);
+    assert_eq!(token.token.balance(&treasury), residue);
 }
 
 // Uses `token.stellar`/`escrow_id` not in scope (setup/default_init pattern).
@@ -1453,7 +1418,6 @@ fn test_claim_marker_all_investors_independent() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn investor_contribution_readable_after_withdraw() {
     let env = Env::default();
     let (client, token, _contract_id, _treasury) =
@@ -1474,7 +1438,6 @@ fn investor_contribution_readable_after_withdraw() {
 
 /// Multiple investors — each contribution is preserved after `withdraw`.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn multi_investor_contributions_preserved_after_withdraw() {
     let env = Env::default();
     let (client, token, _contract_id, _treasury) =
@@ -1492,6 +1455,15 @@ fn multi_investor_contributions_preserved_after_withdraw() {
 
     assert_eq!(client.get_contribution(&inv_a), half);
     assert_eq!(client.get_contribution(&inv_b), TARGET - half);
+
+    let mut investors = SorobanVec::new(&env);
+    investors.push_back(inv_a.clone());
+    investors.push_back(inv_b.clone());
+    let batch = client.get_contributions(&investors);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.get(0).unwrap(), half);
+    assert_eq!(batch.get(1).unwrap(), TARGET - half);
+
     assert_eq!(client.get_escrow().status, 3u32);
 }
 
