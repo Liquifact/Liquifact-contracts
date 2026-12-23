@@ -262,7 +262,7 @@ without requiring admin cancellation:
 | `cancel_funding()` | Admin only |
 | `set_legal_hold()` | Admin only |
 | `update_maturity()` | Admin only |
-| `update_funding_deadline()` | Admin only |
+| `extend_funding_deadline()` | Admin only |
 | `propose_admin()` | Admin only |
 | `accept_admin()` | Pending admin only |
 
@@ -299,24 +299,41 @@ When `maturity > 0`:
 
 ## Funding deadline update
 
-`extend_funding_deadline(new_deadline: u64)` allows the admin to **push the funding deadline forward**
-while the escrow is **open** (status == 0). Shortening or clearing the deadline is not supported by
-this entrypoint.
+`extend_funding_deadline(new_deadline: u64)` is the only funding-deadline entrypoint.
+It allows the admin to **push the funding deadline forward** while the escrow is **open**
+(status == 0). The change is extend-only: shortening or clearing the deadline is not
+supported, and `new_deadline` must be strictly greater than the stored deadline.
 
 | Status | `extend_funding_deadline` result |
 |--------|----------------------------------|
 | 0 — Open | ✅ Allowed when `new_deadline > current` and `< maturity` (when maturity configured) |
-| 1 — Funded | ❌ `FundingDeadlineUpdateNotOpen` |
-| 2 — Settled | ❌ `FundingDeadlineUpdateNotOpen` |
-| 3 — Withdrawn | ❌ `FundingDeadlineUpdateNotOpen` |
-| 4 — Cancelled | ❌ `FundingDeadlineUpdateNotOpen` |
+| 1 — Funded | ❌ `FundingDeadlineUpdateNotOpen` (171) |
+| 2 — Settled | ❌ `FundingDeadlineUpdateNotOpen` (171) |
+| 3 — Withdrawn | ❌ `FundingDeadlineUpdateNotOpen` (171) |
+| 4 — Cancelled | ❌ `FundingDeadlineUpdateNotOpen` (171) |
 
 **Validation rules:**
-- A funding deadline must already be configured (`FundingDeadlineNotSet` otherwise).
-- `new_deadline` must be strictly greater than the stored deadline (`FundingDeadlineNotExtended`).
-- When `maturity > 0`, `new_deadline` must be strictly less than maturity (`FundingDeadlineBeyondMaturity`).
+- A funding deadline must already be configured; otherwise the call fails with
+  `FundingDeadlineNotExtended` (206).
+- `new_deadline` must be strictly greater than the stored deadline
+  (`FundingDeadlineNotExtended`, 206).
+- The existing deadline must not have elapsed yet (`FundingDeadlinePassed`, 164).
+- When `maturity > 0`, `new_deadline` must be strictly less than maturity
+  (`FundingDeadlineAtOrAfterMaturity`, 218).
+- Extensions are capped by two independent limits:
+  - **Count cap** — at most `MAX_FUNDING_DEADLINE_EXTENSIONS` (3) extension calls per escrow;
+    the next call fails with `FundingDeadlineExtensionLimitReached` (252).
+  - **Total-time cap** — the cumulative added time (`new_deadline - original_deadline`) must
+    stay within `MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS` (30 days); exceeding it fails with
+    `FundingDeadlineExtensionTooLong` (253).
 
-**Events:** `FundingDeadlineExtended` carries `invoice_id`, `old_deadline`, and `new_deadline`.
+Use the `get_funding_deadline_extensions()` read entrypoint to inspect the number of
+extensions already consumed and the original (pre-extension) deadline before proposing a
+new one.
+
+**Events:** `FundingDeadlineExtended` carries `invoice_id`, `old_deadline`, and `new_deadline`;
+`FundingDeadlineExtensionStats` additionally reports `extensions_used` and `original_deadline`.
+
 
 
 ---
@@ -335,6 +352,14 @@ This allows the treasury to recover any rounding residue left after all investor
 have been refunded. In a withdrawn escrow with recorded repayment, the sweep is
 additionally bounded by `RepaidAmount` so treasury recovery cannot consume funds
 committed to the settlement pool.
+
+The swept amount is `min(requested amount, contract token balance)`, additionally
+capped by `MAX_DUST_SWEEP_AMOUNT`: a request larger than the residue on deposit
+moves only the residue. This capping is regression-tested by
+`test_sweep_caps_at_contract_balance` in
+[`escrow/src/tests/settlement.rs`](../escrow/src/tests/settlement.rs), which
+drives a real SAC-backed escrow to terminal status, leaves a known residue, and
+asserts the contract and treasury token balances before and after the sweep.
 
 ---
 

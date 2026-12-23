@@ -4,7 +4,7 @@ The LiquiFact escrow contract lets the SME record and clear **off-chain collater
 
 > **Scope:** metadata only. These entrypoints do **not** transfer tokens, reserve balances, verify custody, create an on-chain lien, or block `settle` / `withdraw` / `claim_investor_payout`. See [`docs/escrow-sme-collateral.md`](escrow-sme-collateral.md) for the functional model.
 
-Source of truth: `escrow/src/lib.rs` (`record_sme_collateral_commitment`, `clear_sme_collateral_commitment`, `get_sme_collateral_commitment`).
+Source of truth: `escrow/src/lib.rs` (`record_sme_collateral_commitment`, `batch_record_collateral`, `clear_sme_collateral_commitment`, `get_sme_collateral_commitment`, `set_collateral_limit`, `get_collateral_limit`, `get_collateral_config`).
 
 ---
 
@@ -12,9 +12,9 @@ Source of truth: `escrow/src/lib.rs` (`record_sme_collateral_commitment`, `clear
 
 | Role | Address | Collateral authority |
 | --- | --- | --- |
-| **SME** | `InvoiceEscrow::sme_address` | Sole writer — may `record` and `clear` |
-| **Anyone** | — | May `get_sme_collateral_commitment` / read via `get_escrow_summary` (no auth) |
-| **Admin** | `InvoiceEscrow::admin` | **No** collateral entrypoints — admin cannot record or clear pledges |
+| **SME** | `InvoiceEscrow::sme_address` | Sole pledge writer — may `record`, batch-record, and `clear` |
+| **Anyone** | — | May `get_sme_collateral_commitment`, `get_collateral_limit`, `get_collateral_config` / read via `get_escrow_summary` (no auth) |
+| **Admin** | `InvoiceEscrow::admin` | May configure the collateral ceiling via `set_collateral_limit`; cannot record or clear pledges |
 
 Auth for mutating calls is enforced via `load_escrow_require_sme`, which loads `DataKey::Escrow` and calls `sme_address.require_auth()` (see [`docs/adr/ADR-002-auth-boundaries.md`](adr/ADR-002-auth-boundaries.md)).
 
@@ -60,6 +60,35 @@ pub fn get_sme_collateral_commitment(env: Env) -> Option<SmeCollateralCommitment
 
 `get_escrow_summary` also surfaces the same optional pledge for dashboards — likewise ungated.
 
+### `set_collateral_limit`
+
+```rust
+pub fn set_collateral_limit(env: Env, limit: i128)
+```
+
+- **Auth:** Admin (`load_escrow_require_admin`)
+- **Storage:** writes `DataKey::CollateralLimit`
+- **Validation:** `limit > 0` (else `CollateralLimitNotPositive`, 320) and `limit <= MAX_INVOICE_AMOUNT` (else `CollateralLimitExceedsMax`, 321)
+- **Event:** `CollateralLimitUpdatedEvt` (`coll_lim`) with `old_limit` and `new_limit`
+
+### `get_collateral_limit`
+
+```rust
+pub fn get_collateral_limit(env: Env) -> i128
+```
+
+- **Auth:** none (read-only)
+- **Returns:** stored `DataKey::CollateralLimit`, or `MAX_INVOICE_AMOUNT` when absent
+
+### `get_collateral_config`
+
+```rust
+pub fn get_collateral_config(env: Env) -> CollateralConfig
+```
+
+- **Auth:** none (read-only)
+- **Returns:** self-consistent snapshot of `collateral_limit` and `sme_commitment`; safe before `init`
+
 ---
 
 ## Exact guard ordering (code-accurate)
@@ -70,13 +99,18 @@ Evaluated in this order:
 
 1. **Amount gate** — `amount > 0` → else [`EscrowError::CollateralAmountNotPositive`](escrow-error-messages.md) (**60**)
 2. **Asset gate** — `asset != Symbol::new(&env, "")` → else [`EscrowError::CollateralAssetEmpty`](escrow-error-messages.md) (**61**)
-3. **SME authorization** — `load_escrow_require_sme`
+3. **Limit gate** — `amount <= get_collateral_limit()` → else [`EscrowError::CollateralLimitExceeded`](escrow-error-messages.md) (**319**)
+4. **SME authorization** — `load_escrow_require_sme`
    - missing escrow → [`EscrowError::EscrowNotInitialized`](escrow-error-messages.md) (**20**)
    - wrong / missing SME signature → host auth trap
-4. **Monotonic timestamp (replace only)** — if a prior pledge exists, `ledger.timestamp() >= prior.recorded_at`
+5. **Legal-hold gate** — active hold → `LegalHoldBlocksCollateralChange` (304)
+6. **Monotonic timestamp (replace only)** — if a prior pledge exists, `ledger.timestamp() >= prior.recorded_at`
    - else [`EscrowError::CollateralTimestampBackwards`](escrow-error-messages.md) (**62**); prior storage is left unchanged
    - equal timestamps are **allowed** (`>=`, not strict `>`)
-5. **Write + event** — set `SmeCollateralPledge`, emit `CollateralRecordedEvt`
+7. **Post-funding rules** — after funding, asset must not change and amount must not decrease
+8. **Write + event** — set `SmeCollateralPledge`, emit `CollateralRecordedEvt`
+
+`batch_record_collateral` runs the same amount/asset/limit helpers over every item before auth and any write (all-or-nothing).
 
 ### `clear_sme_collateral_commitment`
 
@@ -111,6 +145,9 @@ After [`rotate_beneficiary`](ESCROW_BENEFICIARY_ROTATION.md), the **new** `sme_a
 | 61 | `CollateralAssetEmpty` | `record` | empty `asset` symbol |
 | 62 | `CollateralTimestampBackwards` | `record` (replace) | `now < prior.recorded_at` |
 | 169 | `NoCollateralToClear` | `clear` | no pledge stored |
+| 319 | `CollateralLimitExceeded` | `record`, `batch` | `amount > get_collateral_limit()` |
+| 320 | `CollateralLimitNotPositive` | `set_collateral_limit` | `limit <= 0` |
+| 321 | `CollateralLimitExceedsMax` | `set_collateral_limit` | `limit > MAX_INVOICE_AMOUNT` |
 
 Non-SME callers fail authorization at the host (not one of the codes above).
 
@@ -145,9 +182,10 @@ Assumptions: escrow already `init`'d with SME `S`; ledger time `t0`; admin is ir
 
 | Event | Name topic | Emitted by |
 | --- | --- | --- |
-| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment` |
+| `CollateralRecordedEvt` | `coll_rec` | `record_sme_collateral_commitment`, `batch_record_collateral` |
 | `CollateralClearedEvt` | `coll_clr` | `clear_sme_collateral_commitment` |
 | `CollateralCommitmentCleared` | `coll_clr` | `clear_sme_collateral_commitment` (second publish) |
+| `CollateralLimitUpdatedEvt` | `coll_lim` | `set_collateral_limit` |
 
 Full topic/data layout: [`docs/EVENT_SCHEMA.md`](EVENT_SCHEMA.md). Treat `coll_rec` / `coll_clr` as **compliance/risk signals**, not proof of locked funds ([`docs/audit-handoff-escrow.md`](audit-handoff-escrow.md)).
 

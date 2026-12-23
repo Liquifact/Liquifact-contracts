@@ -37,6 +37,18 @@ lib.rs: 98.17% lines covered
 Total: 93.48% lines covered
 ```
 
+## Running the Escrow Integration Suite
+
+The full-lifecycle integration tests use real Stellar Asset Contract tokens and are enabled in
+`escrow/src/tests/mod.rs`. Run the focused suite from the workspace root with:
+
+```bash
+cargo test -p liquifact_escrow --lib -- tests::integration::
+```
+
+This covers open/fund/overfund snapshots, settlement and claims, tiered yield locks, legal holds,
+withdrawal, cancellation and refunds, batch refunds, admin handover, and expired-proposal recovery.
+
 ## Troubleshooting
 
 ### Workspace Configuration Issue

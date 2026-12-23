@@ -76,7 +76,7 @@ pub fn init(
 - `None` for `max_unique_investors`: No distinct-investor cap (unlimited investors)
 - `Some(n)` for `max_unique_investors`: Cap of `n` distinct investors
 - `None` for `max_per_investor`: No per-investor cap (unlimited principal per address)
-- `Some(x)` for `max_per_investor`: Immutable maximum cumulative principal per investor address
+- `Some(x)` for `max_per_investor`: Maximum cumulative principal per investor address; raise-only after init via `raise_max_per_investor` (there is no lowering entrypoint)
 - **Validation:** Both caps must be positive if configured (`> 0`)
 
 ## API Reference
@@ -111,6 +111,22 @@ Admin-only: increases the configured cap while the escrow is **open** (status `0
 - `new_cap` must satisfy `new_cap > old_cap`.
 - Emits `MaxUniqueInvestorsCapRaised` (`raise_cap`) for indexers.
 - Returns the stored cap after update (same as `get_max_unique_investors_cap()`).
+
+#### `get_max_per_investor_cap(env: Env) -> Option<i128>`
+
+Returns the configured per-investor cap, or `None` if unlimited.
+
+#### `raise_max_per_investor(env: Env, new_cap: i128) -> i128`
+
+Admin-only: raises the per-investor cap while the escrow is **open** (status `0`).
+
+- Requires admin authorization.
+- Only permitted when a cap was configured at init (`MaxPerInvestorCapNotConfigured`, 24).
+- `new_cap` must satisfy `new_cap > old_cap` (`MaxPerInvestorCapNotRaised`, 25).
+- Called on a non-open escrow, fails with `CapLowerNotOpen` (75).
+- There is **no** lowering counterpart: the per-investor cap can only be raised.
+- Emits `MaxPerInvestorCapRaised` (`inv_cap`) for indexers.
+- Returns the stored cap after update (same as `get_max_per_investor_cap()`).
 
 ### Usage Examples
 

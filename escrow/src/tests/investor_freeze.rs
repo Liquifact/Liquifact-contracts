@@ -572,3 +572,105 @@ fn batch_freeze_matches_single_under_legal_hold() {
     assert_eq!(client.get_investor_freeze(&investor_a), (true, 99));
     assert_eq!(client.get_investor_freeze(&investor_b), (true, 99));
 }
+
+// ── get_investor_freezes (batch view) ────────────────────────────────────────
+
+fn setup_batch_freeze_view_investors(
+    env: &Env,
+    amount: i128,
+) -> (
+    LiquifactEscrowClient<'_>,
+    Address,
+    Address,
+) {
+    env.mock_all_auths();
+
+    let sac = env.register_stellar_asset_contract_v2(Address::generate(env));
+    let token_id = sac.address();
+    let sac_admin = soroban_sdk::token::StellarAssetClient::new(env, &token_id);
+
+    let escrow_id = env.register(LiquifactEscrow, ());
+    let client = LiquifactEscrowClient::new(env, &escrow_id);
+    let admin = Address::generate(env);
+    let sme = Address::generate(env);
+    let treasury = Address::generate(env);
+
+    client.init(
+        &admin,
+        &soroban_sdk::String::from_str(env, "INVFREEZE"),
+        &sme,
+        &(amount * 2),
+        &800i64,
+        &0u64,
+        &token_id,
+        &None,
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None::<i64>,
+    );
+
+    let investor_a = Address::generate(env);
+    let investor_b = Address::generate(env);
+
+    sac_admin.mint(&investor_a, &amount);
+    sac_admin.mint(&investor_b, &amount);
+
+    client.fund(&investor_a, &amount);
+    client.fund(&investor_b, &amount);
+
+    (client, investor_a, investor_b)
+}
+
+#[test]
+fn get_investor_freezes_returns_statuses_in_input_order() {
+    let env = Env::default();
+    let (client, investor_a, investor_b) = setup_batch_freeze_view_investors(&env, 1_000_000);
+    let unknown = Address::generate(&env);
+
+    client.set_investor_frozen(&investor_a, &true, &12u32);
+
+    let mut investors = soroban_sdk::Vec::new(&env);
+    investors.push_back(investor_b.clone());
+    investors.push_back(investor_a.clone());
+    investors.push_back(unknown.clone());
+
+    let freezes = client.get_investor_freezes(&investors);
+    assert_eq!(freezes.len(), 3);
+    assert_eq!(freezes.get(0).unwrap(), client.get_investor_freeze(&investor_b));
+    assert_eq!(freezes.get(1).unwrap(), client.get_investor_freeze(&investor_a));
+    assert_eq!(freezes.get(2).unwrap(), client.get_investor_freeze(&unknown));
+    assert_eq!(freezes.get(0).unwrap(), (false, 0));
+    assert_eq!(freezes.get(1).unwrap(), (true, 12));
+    assert_eq!(freezes.get(2).unwrap(), (false, 0));
+}
+
+#[test]
+fn get_investor_freezes_empty_input_returns_empty_vec() {
+    let env = Env::default();
+    let (client, _investor_a, _investor_b) = setup_batch_freeze_view_investors(&env, 1_000_000);
+
+    let empty = soroban_sdk::Vec::new(&env);
+    let freezes = client.get_investor_freezes(&empty);
+    assert_eq!(freezes.len(), 0);
+}
+
+#[test]
+fn get_investor_freezes_oversize_batch_returns_typed_error() {
+    let env = Env::default();
+    let (client, _investor_a, _investor_b) = setup_batch_freeze_view_investors(&env, 1_000_000);
+
+    let mut oversize = soroban_sdk::Vec::new(&env);
+    for _ in 0..=crate::MAX_INVESTOR_READ_BATCH {
+        oversize.push_back(Address::generate(&env));
+    }
+
+    let result = client.try_get_investor_freezes(&oversize);
+    assert_contract_error(result, EscrowError::ContributionReadBatchTooLarge);
+}

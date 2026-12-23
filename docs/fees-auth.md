@@ -1,18 +1,20 @@
 # Fees: authorization and access rules
 
 > **Compatibility contract:** The behavior documented in this file is a public
-> compatibility surface. Entrypoint names, error codes, event shapes, field
-> semantics, and the "no update path" invariant for `protocol_fee_bps` are
-> preserved across upgrades. Any change to them requires a tested migration path.
+> compatibility surface. Entrypoint names, error codes, event shapes, and field
+> semantics are preserved across upgrades. Any change to them requires a tested
+> migration path.
 
-Documents **who** may configure or realize the protocol fee, **when**, and **what happens on
+Documents **who** may configure or realize the fees, **when**, and **what happens on
 rejection** — for auditors, integrators, and reviewers. Verified directly against
 `escrow/src/lib.rs` (line references below); this is not a design proposal.
 
-> **Scope:** "fees" in this contract means exactly one thing — the immutable
-> `protocol_fee_bps` split applied to the SME's principal at
-> [`LiquifactEscrow::withdraw`]. There is currently **no entrypoint that changes
-> `protocol_fee_bps` after `init`** — see [No update path](#no-update-path-by-design) below.
+> **Scope:** "fees" in this contract means the `protocol_fee_bps` split applied to
+> the SME's principal at [`LiquifactEscrow::withdraw`], and the
+> `performance_fee_bps` rate stored on the escrow. `protocol_fee_bps` is set at
+> `init` and can be updated afterwards by the admin via `set_protocol_fee_bps`;
+> `performance_fee_bps` can be set only before funding begins via
+> `set_performance_fee_bps` — see [Fee update path](#fee-update-path-admin-authorized) below.
 
 ---
 
@@ -20,15 +22,16 @@ rejection** — for auditors, integrators, and reviewers. Verified directly agai
 
 | Role | Fee-related capability |
 |------|------------------------|
-| **Admin** | Sets `protocol_fee_bps` once, at `init`, as part of creating the escrow. No other fee-related power. |
-| **SME** (`sme_address`) | Triggers fee *realization* by calling `withdraw`. Does not choose or see the fee rate change — it was fixed at `init`. |
+| **Admin** | Sets `protocol_fee_bps` at `init`; may update it at any time via `set_protocol_fee_bps`; may set `performance_fee_bps` via `set_performance_fee_bps` only while `status == 0` and `funded_amount == 0`. |
+| **SME** (`sme_address`) | Triggers fee *realization* by calling `withdraw`. Does not choose the fee rate; the stored rate at withdrawal time is used. |
 | **Treasury** | Passive recipient of the fee transfer inside `withdraw`. **Does not authorize anything on this path** — see [Treasury is not authorized here](#treasury-is-not-authorized-on-the-withdraw-path). |
 | **Investor** | No interaction with fees at all. Settlement (`settle`), claims (`claim_investor_payout`), and refunds (`refund`) never apply or reference `protocol_fee_bps`. |
 
-**Invariant (roles):** No role other than `admin` (at `init`) may write
-`DataKey::ProtocolFeeBps`, and no role other than `sme_address` may trigger a
-fee realization via `withdraw`. Treasury and investor never appear as
-authorizers on any fee path.
+**Invariant (roles):** Only `admin` may write `DataKey::ProtocolFeeBps` (at
+`init` or via `set_protocol_fee_bps`) or `DataKey::PerformanceFeeBps` (via
+`set_performance_fee_bps`), and only `sme_address` may trigger a fee
+realization via `withdraw`. Treasury and investor never appear as authorizers on
+any fee path.
 
 ---
 
@@ -36,9 +39,9 @@ authorizers on any fee path.
 
 ### `init` — configures the fee (admin-authorized)
 
-`escrow/src/lib.rs:1807` (`pub fn init`), fee handling at `1826`, `1841`–`1848`.
+`escrow/src/lib.rs:3670` (`pub fn init`), fee handling at `3722`–`3727`, `3778`–`3781`.
 
-- **Auth:** `admin.require_auth()` (`lib.rs:1828`) — the same single authorization that gates the
+- **Auth:** `admin.require_auth()` (`lib.rs:3691`) — the same single authorization that gates the
   entire `init` call; there is no fee-specific auth check separate from this.
 - **Parameter:** `protocol_fee_bps: Option<i64>`. `None` defaults to `0` (no fee).
 - **Validation:** must satisfy `0..=10_000` (basis points), the same envelope as `yield_bps`.
@@ -48,8 +51,8 @@ authorizers on any fee path.
   check (`Error(Auth, InvalidAction)`) — **not** a typed `EscrowError` — and no part of `init`
   (including the fee write) executes; see [ADR-002](adr/ADR-002-auth-boundaries.md) on why typed
   errors and auth failures are distinct failure classes.
-- **Effect:** `protocol_fee_bps` (or `0`) is written once to `DataKey::ProtocolFeeBps` and never
-  read-modified again by any other entrypoint.
+- **Effect:** `protocol_fee_bps` (or `0`) is written to `DataKey::ProtocolFeeBps`; it may later be
+  overwritten by `set_protocol_fee_bps`.
 
 **Invariant (init):** The fee write is atomic with the rest of `init` — either
 the entire escrow is created with a validated `protocol_fee_bps` in `0..=10_000`,
@@ -59,10 +62,12 @@ default fee.
 
 ### `withdraw` — realizes the fee (SME-authorized)
 
-`escrow/src/lib.rs:4371` (`pub fn withdraw`).
+`escrow/src/lib.rs:9005` (`pub fn withdraw`). The fee split reads the current
+`DataKey::ProtocolFeeBps` value at withdrawal time (`lib.rs:9048`–`9052`), so any admin update
+made via `set_protocol_fee_bps` before `withdraw` applies.
 
 - **Auth:** `escrow.sme_address.require_auth()`, via the shared helper `load_escrow_require_sme`
-  (`lib.rs:2299`). Admin, investor, and treasury cannot call `withdraw`.
+  (`lib.rs:4304`). Admin, investor, and treasury cannot call `withdraw`.
 - **Guard order** (read-only checks before auth, storage writes only after all checks pass):
 
   | # | Check | On failure |
@@ -102,7 +107,7 @@ the fee because the funded→withdrawn transition is terminal and gated on
 
 ### `get_protocol_fee_bps` — reads the configured rate (unauthenticated)
 
-`escrow/src/lib.rs:2397`.
+`escrow/src/lib.rs:4495`.
 
 - **Auth:** none — pure read, callable by anyone, no state mutation.
 - **Returns:** `0` for escrows created before this field existed (additive-key default per
@@ -115,30 +120,64 @@ default (`0` for unset/legacy escrows) are stable. Callers may rely on the
 returned value being in `0..=10_000` for any escrow created by a version of
 this contract that validated the parameter at `init`.
 
+### `set_protocol_fee_bps(new_fee_bps: i64)` — updates the protocol fee (admin-authorized)
+
+`escrow/src/lib.rs:4507`.
+
+| Field | Value |
+|-------|-------|
+| **Auth** | Admin only, via `load_escrow_require_admin` (`lib.rs:4290`): loads `DataKey::Escrow` (`EscrowNotInitialized` if absent) then calls `escrow.admin.require_auth()`. |
+| **Bounds** | `new_fee_bps` must satisfy `0..=10_000`. Out of range → `EscrowError::ProtocolFeeBpsOutOfRange` (215), checked before any storage write. |
+| **Status gate** | None beyond initialization — callable in any escrow status. |
+| **Event** | `ProtocolFeeUpdated { name: "fee_upd", invoice_id, old_fee_bps, new_fee_bps }` (`lib.rs:2368`), emitted only when the value actually changes. |
+| **Effect** | Overwrites `DataKey::ProtocolFeeBps`. If `new_fee_bps` equals the stored value (default `0` if absent), returns immediately with no write and no event. Returns the stored fee rate (`i64`). |
+
+### `get_performance_fee_bps` — reads the configured performance fee (unauthenticated)
+
+`escrow/src/lib.rs:4589`.
+
+- **Auth:** none — pure read, callable by anyone, no state mutation.
+- **Returns:** stored `DataKey::PerformanceFeeBps` (`u32`), default `0` if unset.
+
+### `set_performance_fee_bps(bps: u32)` — sets the performance fee (admin-authorized)
+
+`escrow/src/lib.rs:4547`.
+
+| Field | Value |
+|-------|-------|
+| **Auth** | Admin only, via `load_escrow_require_admin` (`lib.rs:4290`): loads `DataKey::Escrow` (`EscrowNotInitialized` if absent) then calls `escrow.admin.require_auth()`. |
+| **Status gate** | `escrow.status == 0` (`PerformanceFeeUpdateNotOpen`, 302) **and** `escrow.funded_amount == 0` (`PerformanceFeeUpdateNotOpen`, 302). Checked after admin auth, before bounds. |
+| **Bounds** | `bps <= 5_000` (type `u32` makes negative values unrepresentable). Above 5_000 → `EscrowError::PerformanceFeeBpsOutOfRange` (301). |
+| **Event** | `PerformanceFeeUpdated { name: "perf_upd", invoice_id, old_fee_bps, new_fee_bps }` (`lib.rs:2409`), emitted only when the value actually changes. |
+| **Effect** | Overwrites `DataKey::PerformanceFeeBps`. If `bps` equals the stored value (default `0` if absent), returns immediately with no write and no event. Returns the stored fee rate (`u32`). |
+
 ---
 
-## No update path (by design)
+## Fee update path (admin-authorized)
 
-Unlike `MaxUniqueInvestorsCap`, `MaxPerInvestorCap`, and `MinContributionFloor` — each of which has
-a dedicated admin `raise_*`/`lower_*` entrypoint — **`protocol_fee_bps` has no setter of any kind**
-after `init`. There is no `set_protocol_fee_bps`, no `raise_protocol_fee_bps`, nothing. Once an
-escrow is created, its fee rate for the life of that instance is exactly what `init` recorded.
+Both fee rates have admin-only setters after `init`:
 
-If you are reading this alongside a PR or branch that adds such a setter: that is a **separate,
-additive change** to the authorization surface documented here, not a correction of it. This
-document reflects the fee model as implemented on `main` at the time of writing (commit
-`e2eaacd`).
+- `set_protocol_fee_bps` has **no status gate** and is bounded by the hardcoded
+  `0..=10_000` envelope. It can be called before, during, or after funding and even after
+  withdrawal; only subsequent withdrawals are affected.
+- `set_performance_fee_bps` is gated to the pre-funding window (`status == 0` and
+  `funded_amount == 0`) and bounded by the hardcoded `0..=5_000` ceiling. Once any principal is
+  committed or the escrow leaves `status == 0`, the performance fee is fixed
+  (`PerformanceFeeUpdateNotOpen`, 302).
 
-**Compatibility contract:** The absence of a fee setter is itself a preserved
-guarantee. Integrators and auditors may treat `protocol_fee_bps` as immutable
-for the lifetime of an escrow instance. Introducing a setter would be a
-breaking change to this contract and must ship with an explicit migration
-plan, updated tests, and a revision of this document.
+Neither setter requires a prior `init` value other than the escrow itself existing; both return
+early without writing or emitting when the requested rate equals the stored rate.
+
+**Compatibility contract:** The setter names, admin-only authorization, bounds
+(`0..=10_000` for protocol, `0..=5_000` for performance), status gate on the performance
+setter, error codes (`215`, `301`, `302`), and event shapes (`fee_upd`, `perf_upd`) are stable.
+No other role can invoke either setter; unauthorized calls fail Soroban's host-level
+authorization check, not a typed `EscrowError`.
 
 ## Treasury is not authorized on the withdraw path
 
 The treasury address only appears in `withdraw` as a **payment destination** —
-`Self::treasury_or_fail(&env)` (`lib.rs:1676`) reads the stored address with no `require_auth()`
+`Self::treasury_or_fail(&env)` (`lib.rs:3487`) reads the stored address with no `require_auth()`
 call attached. This is intentional and matches normal payment semantics (a recipient doesn't need
 to authorize receiving funds), but it is easy to conflate with
 [`sweep_terminal_dust`](escrow-token-safety.md), a *different* entrypoint where the treasury **is**
@@ -147,7 +186,7 @@ the caller and **does** authorize (`treasury.require_auth()`). Do not assume "tr
 
 ## Event: `SmeWithdrew`
 
-`escrow/src/lib.rs:1382` (`pub struct SmeWithdrew`). Emitted exactly once per successful `withdraw`, after both transfers
+`escrow/src/lib.rs:2706` (`pub struct SmeWithdrew`). Emitted exactly once per successful `withdraw`, after both transfers
 complete.
 
 | Field | Type | Meaning |

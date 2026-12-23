@@ -297,16 +297,18 @@ fn append_attestation_digests_batch_respects_configured_limit() {
 
     client.set_attestation_limit(&2);
 
-    // 2 appends fit.
-    client.append_attestation_digest(&digest(&env, 1));
-    client.append_attestation_digest(&digest(&env, 2));
+    // A batch that fills the configured limit fits.
+    let batch = soroban_sdk::vec![&env, digest(&env, 1), digest(&env, 2)];
+    client.append_attestation_digests(&batch);
     assert_eq!(client.get_attestation_append_log().len(), 2);
 
-    // One more is over the limit.
+    // A batch that would exceed the configured limit is rejected atomically.
+    let overflow = soroban_sdk::vec![&env, digest(&env, 3)];
     assert_contract_error(
-        client.try_append_attestation_digest(&digest(&env, 3)),
+        client.try_append_attestation_digests(&overflow),
         EscrowError::AttestationAppendLogCapacityReached,
     );
+    assert_eq!(client.get_attestation_append_log().len(), 2);
 }
 
 /// Raising the limit after appends allows more entries.
