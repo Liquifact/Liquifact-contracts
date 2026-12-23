@@ -336,6 +336,14 @@ have been refunded. In a withdrawn escrow with recorded repayment, the sweep is
 additionally bounded by `RepaidAmount` so treasury recovery cannot consume funds
 committed to the settlement pool.
 
+The swept amount is `min(requested amount, contract token balance)`, additionally
+capped by `MAX_DUST_SWEEP_AMOUNT`: a request larger than the residue on deposit
+moves only the residue. This capping is regression-tested by
+`test_sweep_caps_at_contract_balance` in
+[`escrow/src/tests/settlement.rs`](../escrow/src/tests/settlement.rs), which
+drives a real SAC-backed escrow to terminal status, leaves a known residue, and
+asserts the contract and treasury token balances before and after the sweep.
+
 ---
 
 ## Security notes

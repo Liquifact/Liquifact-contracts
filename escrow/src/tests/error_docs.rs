@@ -155,6 +155,7 @@ escrow_error_table! {
     LegalHoldBlocksPartialSettle = 201,
     PartialSettleNotOpen = 202,
     ContributionReadBatchTooLarge = 203,
+    ClaimStatusReadBatchTooLarge = 319,
     FundingDeadlineBeyondMaturity = 204,
     FundingDeadlineNotSet = 205,
     FundingDeadlineNotExtended = 206,
@@ -263,6 +264,11 @@ escrow_error_table! {
     FundingNotExpired = 318,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
+    CollateralLimitExceeded = 319,
+    CollateralLimitNotPositive = 320,
+    CollateralLimitExceedsMax = 321,
+    LegalHoldClearPending = 319,
+    LegalHoldClearDelayOutOfRange = 320,
 }
 
 /// Parses `| `Name` | code | ... |` table rows into `(name, code)` pairs, in file order.

@@ -16,8 +16,12 @@ The escrow contract allows the SME (Small‑Medium Enterprise) to record optiona
 The following entry points are the stable public surface for this feature. Their names, argument order, and return types must not change without a compatibility plan.
 
 - `record_sme_collateral_commitment`
+- `batch_record_collateral`
 - `clear_sme_collateral_commitment`
 - `get_sme_collateral_commitment`
+- `set_collateral_limit`
+- `get_collateral_limit`
+- `get_collateral_config`
 
 The recorded data is stored in the instance storage key `DataKey::SmeCollateralPledge` and emitted in the event `CollateralRecordedEvt`.  It is **metadata‑only** and does **not** move tokens, lock assets, or affect any settlement or withdrawal logic.
 
@@ -45,6 +49,7 @@ The collateral subsystem owns exactly one piece of instance storage: `DataKey::S
 | 10 | **Post‑funding Amount Monotonicity** | Once `funded_amount > 0`, the amount of an existing pledge may only stay the same or increase via `record_sme_collateral_commitment` or `batch_record_collateral`. | `record_sme_collateral_commitment`, `batch_record_collateral` (`EscrowError::CollateralDecreaseAfterFunding`) |
 | 11 | **Batch Single‑Asset** | All entries in a `batch_record_collateral` call must reference the same asset. | `batch_record_collateral` (`EscrowError::CollateralBatchMixedAssets`) |
 | 12 | **Legal‑Hold Freeze** | An active legal hold blocks `record_sme_collateral_commitment`, `batch_record_collateral`, and `clear_sme_collateral_commitment`. | All three entrypoints (`EscrowError::LegalHoldBlocksCollateralChange`) |
+| 13 | **Admin Collateral Ceiling** | Every commitment amount (single or batch item) must be `<= get_collateral_limit()`. The limit defaults to `MAX_INVOICE_AMOUNT` when unset; the admin may update it to `1..=MAX_INVOICE_AMOUNT` via `set_collateral_limit`. | `record_sme_collateral_commitment`, `batch_record_collateral` (`EscrowError::CollateralLimitExceeded`), `set_collateral_limit` (`EscrowError::CollateralLimitNotPositive`, `EscrowError::CollateralLimitExceedsMax`) |
 
 ---
 
@@ -62,7 +67,9 @@ The following invariants are owned by this subsystem and must be preserved by an
 ## Enforcement Locations
 
 - **Function** `record_sme_collateral_commitment` – lines 3037‑3060 in `escrow/src/lib.rs`.
-- **Error Codes** – `EscrowError::CollateralAmountNotPositive` (60), `EscrowError::CollateralAssetEmpty` (61), `EscrowError::CollateralTimestampBackwards` (62).
+- **Error Codes** – `EscrowError::CollateralAmountNotPositive` (60), `EscrowError::CollateralAssetEmpty` (61), `EscrowError::CollateralTimestampBackwards` (62), `EscrowError::CollateralLimitExceeded` (319), `EscrowError::CollateralLimitNotPositive` (320), `EscrowError::CollateralLimitExceedsMax` (321).
+- **Shared Validation Helpers** – `validate_collateral_commitment` and `validate_collateral_limit` are used by both `record_sme_collateral_commitment` and `batch_record_collateral`.
+- **Admin Limit** – `set_collateral_limit` is admin-only, emits `CollateralLimitUpdatedEvt` (`coll_lim`), and is persisted under `DataKey::CollateralLimit`; `get_collateral_limit` / `get_collateral_config` expose it read-only.
 - **Clear Function** `clear_sme_collateral_commitment` – validates presence and emits `CollateralClearedEvt` (error 169 if missing).
 - **Getter** `get_sme_collateral_commitment` – safe read‑only accessor.
 - **Tests** – see `escrow/src/tests/admin.rs`, `integration.rs`, `coverage.rs`, and `collateral_lock.rs` for invariant checks.
@@ -75,16 +82,18 @@ The following invariants are owned by this subsystem and must be preserved by an
 
 | Entry Point | Purpose | Relevant Invariant Checks |
 |-------------|---------|---------------------------|
-| `record_sme_collateral_commitment` | Store/replace collateral metadata. | 1‑3, 4, 7, 9, 10, 12 |
-| `batch_record_collateral` | Batch store/replace collateral metadata. | 1‑3, 7, 9, 10, 11, 12 |
+| `record_sme_collateral_commitment` | Store/replace collateral metadata. | 1‑3, 4, 7, 9, 10, 12, 13 |
+| `batch_record_collateral` | Batch store/replace collateral metadata. | 1‑3, 7, 9, 10, 11, 12, 13 |
 | `clear_sme_collateral_commitment` | Remove existing pledge. | 5, 8, 12 |
 | `get_sme_collateral_commitment` | Retrieve current pledge. | 6 |
+| `set_collateral_limit` | Update admin collateral ceiling. | 13 |
+| `get_collateral_limit` / `get_collateral_config` | Read collateral ceiling and commitment. | 6, 13 |
 
 ---
 
 ## Failure Modes & Observability
 
-All rejections surface as typed `EscrowError` variants (`CollateralAmountNotPositive`, `CollateralAssetEmpty`, `CollateralTimestampBackwards`, `NoCollateralToClear`, `CollateralLockedAfterFunding`, `LegalHoldBlocksCollateralChange`, `CollateralAssetChangeAfterFunding`, `CollateralDecreaseAfterFunding`, `CollateralBatchMixedAssets`) and abort the call without writing storage, so callers and indexers can distinguish validation failures from success. Successful transitions emit `CollateralRecordedEvt` (with prior and new amounts) or `CollateralClearedEvt`; these events are the primary observability signal for off-chain indexers. No sensitive data is included in errors or events beyond the amounts and asset symbol already supplied by the caller.
+All rejections surface as typed `EscrowError` variants (`CollateralAmountNotPositive`, `CollateralAssetEmpty`, `CollateralTimestampBackwards`, `CollateralLimitExceeded`, `CollateralLimitNotPositive`, `CollateralLimitExceedsMax`, `NoCollateralToClear`, `CollateralLockedAfterFunding`, `LegalHoldBlocksCollateralChange`, `CollateralAssetChangeAfterFunding`, `CollateralDecreaseAfterFunding`, `CollateralBatchMixedAssets`) and abort the call without writing storage, so callers and indexers can distinguish validation failures from success. Successful transitions emit `CollateralRecordedEvt` (with prior and new amounts), `CollateralClearedEvt`, or `CollateralLimitUpdatedEvt`; these events are the primary observability signal for off-chain indexers. No sensitive data is included in errors or events beyond the amounts and asset symbol already supplied by the caller.
 
 ## Security & Design Notes
 
