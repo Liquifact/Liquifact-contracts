@@ -122,3 +122,77 @@ fn test_remaining_investor_slots_uncapped_and_capped() {
     assert_eq!(capped.get_escrow_summary().unique_funder_count, 2);
     assert_eq!(capped.get_escrow_summary().escrow.status, 1);
 }
+
+#[test]
+fn test_is_fully_funded_below_target_is_false() {
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    default_init(&client, &env, &admin, &sme);
+
+    assert!(!client.is_fully_funded());
+    client.fund(&Address::generate(&env), &(TARGET - 1));
+    assert!(!client.is_fully_funded());
+    assert_eq!(client.get_escrow().status, 0);
+}
+
+#[test]
+fn test_is_fully_funded_at_target_is_true_and_matches_status() {
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    default_init(&client, &env, &admin, &sme);
+
+    client.fund(&Address::generate(&env), &(TARGET - 1));
+    assert!(!client.is_fully_funded());
+
+    client.fund(&Address::generate(&env), &1);
+    let escrow = client.get_escrow();
+    assert_eq!(escrow.funded_amount, escrow.funding_target);
+    assert!(client.is_fully_funded());
+    assert_eq!(escrow.status, 1);
+}
+
+#[test]
+fn test_is_fully_funded_above_target_is_true() {
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    default_init(&client, &env, &admin, &sme);
+
+    client.fund(&Address::generate(&env), &(TARGET / 2));
+    assert!(!client.is_fully_funded());
+
+    client.fund(&Address::generate(&env), &(TARGET / 2 + 1));
+    let escrow = client.get_escrow();
+    assert!(escrow.funded_amount > escrow.funding_target);
+    assert!(client.is_fully_funded());
+    assert_eq!(escrow.status, 1);
+}
+
+#[test]
+fn test_is_fully_funded_after_update_funding_target() {
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    default_init(&client, &env, &admin, &sme);
+
+    client.fund(&Address::generate(&env), &(TARGET / 2));
+    assert!(!client.is_fully_funded());
+    assert_eq!(client.get_escrow().status, 0);
+
+    // Raising the target above the funded amount keeps the escrow unfunded.
+    let raised = client.update_funding_target(&(TARGET * 3 / 4));
+    assert!(!client.is_fully_funded());
+    assert_eq!(raised.status, 0);
+
+    // Lowering the target to the funded amount promotes the escrow and flips the view.
+    let lowered = client.update_funding_target(&(TARGET / 2));
+    assert!(client.is_fully_funded());
+    assert_eq!(lowered.status, 1);
+}
+
+#[test]
+fn test_is_fully_funded_before_init_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = deploy(&env);
+
+    assert_contract_error(client.try_is_fully_funded(), EscrowError::EscrowNotInitialized);
+}

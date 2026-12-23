@@ -157,6 +157,11 @@ use soroban_sdk::{
 
 pub mod external_calls;
 mod keys;
+mod legal_hold;
+pub(crate) use legal_hold::guard_not_legal_hold;
+pub use legal_hold::{
+    LegalHoldChanged, LegalHoldClearCancelled, LegalHoldClearDelayUpdated, LegalHoldClearRequested,
+};
 
 /// Current storage schema version written to [`DataKey::Version`] by [`LiquifactEscrow::init`].
 ///
@@ -1159,7 +1164,6 @@ pub(crate) fn ensure(env: &Env, condition: bool, error: EscrowError) {
 /// snapshot and the schema-version marker so a partially failed first initialization
 /// cannot be overwritten. `init` must call this before any authorization, validation,
 /// storage write, or event emission.
-#[allow(dead_code)]
 #[inline(always)]
 pub(crate) fn ensure_not_initialized(env: &Env) {
     ensure(
@@ -1273,24 +1277,6 @@ pub(crate) fn guard_not_paused(env: &Env, error: EscrowError, entry: PauseEntry)
     ensure(env, !LiquifactEscrow::paused_blocks(env, entry), error);
 }
 
-/// # Errors
-/// Panics with the caller-supplied `error` (one of the `EscrowError::LegalHoldBlocks*`
-/// variants) when [`DataKey::LegalHold`] is `true`.
-///
-/// # Security notes
-/// - Read-only: performs a single instance-storage read with `unwrap_or(false)` (no panic on
-///   missing key). Does not write or delete any storage key.
-/// - This helper is **not** an authorization check. Callers must still call
-///   `Address::require_auth()` for the entrypoint's bound role before any storage mutation
-///   or token transfer, per [ADR-002](docs/adr/ADR-002-auth-boundaries.md).
-/// - The `LegalHold` flag is independent of the operational pause ([`DataKey::Paused`]); an
-///   entrypoint that needs both gates must compose `guard_not_legal_hold` with
-///   `guard_not_paused(env, PausedBlocks*)` itself.
-#[inline(always)]
-pub(crate) fn guard_not_legal_hold(env: &Env, error: EscrowError) {
-    ensure(env, !LiquifactEscrow::legal_hold_active(env), error);
-}
-
 /// Read-only precondition: assert that this specific investor is **not** frozen.
 ///
 /// Checks [`DataKey::InvestorFrozen`] in persistent storage.  Absent ⇒ treated as
@@ -1363,6 +1349,15 @@ pub(crate) fn is_terminal_status(status: u32) -> bool {
 #[allow(dead_code)] // used only from tests (coverage.rs); keep for API symmetry.
 pub(crate) fn is_pre_settlement_status(status: u32) -> bool {
     matches!(status, 0 | 1)
+}
+
+/// Predicate: `true` when the escrow's funded principal has reached its funding target.
+///
+/// Single source of truth for the funding-completion comparison, shared by the
+/// `fund_impl` status transition and the [`LiquifactEscrow::is_fully_funded`] read view.
+#[inline(always)]
+pub(crate) fn funding_target_reached(escrow: &InvoiceEscrow) -> bool {
+    escrow.funded_amount >= escrow.funding_target
 }
 
 /// `true` when `maturity == 0` (no maturity lock — vacuously reached) or the current
@@ -2569,16 +2564,6 @@ pub struct FundingDeadlineExtensionStats {
     pub original_deadline: u64,
 }
 
-#[contractevent]
-pub struct LegalHoldChanged {
-    #[topic]
-    pub name: Symbol,
-    #[topic]
-    pub invoice_id: Symbol,
-    /// `1` = hold enabled, `0` = cleared.
-    pub active: u32,
-}
-
 /// Emitted by [`LiquifactEscrow::set_paused`] whenever the operational pause flag is written
 /// (activated or cleared). Independent of [`LegalHoldChanged`]: this signals the lightweight
 /// incident-response switch, not the compliance hold.
@@ -2625,29 +2610,6 @@ pub struct PauseRateLimitUpdated {
     pub new_limit: u32,
     pub old_window_secs: u64,
     pub new_window_secs: u64,
-}
-
-#[contractevent]
-pub struct LegalHoldClearRequested {
-    #[topic]
-    pub name: Symbol,
-    #[topic]
-    pub invoice_id: Symbol,
-    /// Inclusive ledger timestamp when clearing may occur.
-    pub clearable_at: u64,
-}
-
-#[allow(dead_code)]
-#[contractevent]
-/// NOTE: Defined but never emitted — no `update_legal_hold_clear_delay` setter
-/// exists yet.  Marked as dead code; remove or wire up when the feature is added.
-pub struct LegalHoldClearDelayUpdated {
-    #[topic]
-    pub name: Symbol,
-    #[topic]
-    pub invoice_id: Symbol,
-    pub old_delay: u64,
-    pub new_delay: u64,
 }
 
 /// SME collateral commitment metadata recorded.
@@ -2984,8 +2946,9 @@ pub struct InvestorPosition {
     /// Whether this investor's principal has been refunded in a cancelled escrow.
     pub refunded: bool,
     /// Claimable payout at query time (identical to `get_claimable_payout`).
-    /// `0` when the escrow is not yet settled, a legal hold is active, the investor
-    /// has already claimed, or the claim gate has not opened.
+    /// `0` when the escrow is not yet settled, an operational claims pause is
+    /// active, a legal hold is active, the investor is frozen, the investor has
+    /// already claimed, or the claim gate (`claim_not_before`) has not opened.
     pub claimable_payout: i128,
 }
 
@@ -3025,14 +2988,6 @@ pub struct AllowlistStateChanged {
     #[topic]
     pub invoice_id: Symbol,
     pub total_count: u32,
-}
-
-#[contractevent]
-pub struct LegalHoldClearCancelled {
-    #[topic]
-    pub name: Symbol,
-    #[topic]
-    pub invoice_id: Symbol,
 }
 
 /// Emitted by [`LiquifactEscrow::upgrade`] immediately before the WASM is replaced.
@@ -3295,6 +3250,9 @@ impl LiquifactEscrow {
             .instance()
             .get(&FeeScheduleStorageKey::Pending);
         let cancelled = pending.unwrap_or_else(|| fail(&env, EscrowError::FeeScheduleNotPending));
+        if cancelled.activation_ledger <= env.ledger().sequence() {
+            fail(&env, EscrowError::FeeScheduleNotPending);
+        }
         env.storage()
             .instance()
             .remove(&FeeScheduleStorageKey::Pending);
@@ -3356,12 +3314,6 @@ impl LiquifactEscrow {
             .instance()
             .get::<_, Option<FeeSchedule>>(&FeeScheduleStorageKey::Previous)
             .flatten()
-    }
-    fn legal_hold_active(env: &Env) -> bool {
-        env.storage()
-            .instance()
-            .get(&DataKey::LegalHold)
-            .unwrap_or(false)
     }
 
     /// Read the operational pause flag; defaults to `false` when unset.
@@ -3688,6 +3640,7 @@ impl LiquifactEscrow {
         allowlist_active: Option<bool>,
         protocol_fee_bps: Option<i64>,
     ) -> InvoiceEscrow {
+        ensure_not_initialized(&env);
         admin.require_auth();
 
         // -- Role separation (issue #1547) --
@@ -3725,12 +3678,6 @@ impl LiquifactEscrow {
             (0..=10_000).contains(&protocol_fee_bps),
             EscrowError::ProtocolFeeBpsOutOfRange,
         );
-        ensure(
-            &env,
-            !env.storage().instance().has(&DataKey::Escrow),
-            EscrowError::EscrowAlreadyInitialized,
-        );
-
         Self::validate_yield_tiers_table(&env, &yield_tiers, yield_bps);
 
         let max_horizon = maturity_max_horizon.unwrap_or(DEFAULT_MATURITY_MAX_HORIZON_SECS);
@@ -3863,6 +3810,17 @@ impl LiquifactEscrow {
             .instance()
             .get(&DataKey::Escrow)
             .unwrap_or_else(|| fail(&env, EscrowError::EscrowNotInitialized))
+    }
+
+    /// Returns `true` when `funded_amount >= funding_target` for the stored escrow.
+    ///
+    /// Mirrors the funding-completion predicate used by the `fund_impl` status
+    /// transition (`funding_target_reached`). Emits
+    /// [`EscrowError::EscrowNotInitialized`] (code 20) if called before
+    /// [`LiquifactEscrow::init`].
+    pub fn is_fully_funded(env: Env) -> bool {
+        let escrow = Self::get_escrow(env);
+        funding_target_reached(&escrow)
     }
 
     /// Returns the current beneficiary (SME) address that receives funded principal on
@@ -4287,7 +4245,7 @@ impl LiquifactEscrow {
     ///
     /// Consolidates the repeated `let escrow = Self::get_escrow(env.clone()); escrow.admin.require_auth();`
     /// pattern used across multiple admin-gated entrypoints.
-    fn load_escrow_require_admin(env: &Env) -> InvoiceEscrow {
+    pub(crate) fn load_escrow_require_admin(env: &Env) -> InvoiceEscrow {
         let escrow: InvoiceEscrow = env
             .storage()
             .instance()
@@ -4445,11 +4403,6 @@ impl LiquifactEscrow {
         }
     }
 
-    /// Whether a compliance/legal hold is active (defaults to `false` if unset).
-    pub fn get_legal_hold(env: Env) -> bool {
-        Self::legal_hold_active(&env)
-    }
-
     /// Read the operational pause flag; defaults to `false` when unset.
     /// Whether the lightweight operational pause is active (defaults to `false` if unset).
     ///
@@ -4457,21 +4410,6 @@ impl LiquifactEscrow {
     /// switch toggled by [`LiquifactEscrow::set_paused`], not the compliance hold.
     pub fn is_paused(env: Env) -> bool {
         Self::paused_active(&env)
-    }
-
-    /// Configured minimum delay between [`LiquifactEscrow::request_clear_legal_hold`]
-    /// and [`LiquifactEscrow::set_legal_hold(env, false)`]. Defaults to `0`.
-    pub fn get_legal_hold_clear_delay(env: Env) -> u64 {
-        env.storage()
-            .instance()
-            .get(&DataKey::LegalHoldClearDelay)
-            .unwrap_or(0)
-    }
-
-    /// Reserved minimum ledger timestamp at which a pending legal-hold clear may be applied.
-    /// `None` means no request has been recorded.
-    pub fn get_legal_hold_clearable_at(env: Env) -> Option<u64> {
-        env.storage().instance().get(&DataKey::LegalHoldClearableAt)
     }
 
     /// Minimum principal per [`LiquifactEscrow::fund`] or [`LiquifactEscrow::fund_with_commitment`] call
@@ -4888,6 +4826,16 @@ impl LiquifactEscrow {
             .unwrap_or(DEFAULT_ATTESTATION_LIMIT)
     }
 
+    /// Returns the append-log usage and remaining configured capacity as `(used, remaining)`.
+    ///
+    /// This read-only view is safe before initialization. `remaining` saturates at zero if
+    /// existing log usage ever exceeds the configured limit.
+    pub fn get_attestation_log_stats(env: Env) -> (u32, u32) {
+        let used = Self::load_attestation_log(&env).len();
+        let remaining = Self::get_attestation_limit(env).saturating_sub(used);
+        (used, remaining)
+    }
+
     /// Admin-only setter for the attestation append-log limit.
     /// Rejects values outside `[MIN_ATTESTATION_LIMIT, MAX_ATTESTATION_LIMIT]` with
     /// [`EscrowError::AttestationLimitOutOfRange`] and emits [`AttestationLimitUpdated`].
@@ -5178,6 +5126,15 @@ impl LiquifactEscrow {
     /// - `None` — escrow is not yet settled, or is a legacy instance predating this key.
     pub fn get_settled_at(env: Env) -> Option<u64> {
         env.storage().instance().get(&DataKey::SettledAt)
+    }
+
+    /// Resolved effective yield (bps) for `investor`: the tier rate locked at their first
+    /// deposit, or the escrow base [`InvoiceEscrow::yield_bps`] when no tier applies.
+    ///
+    /// This is the preferred view; [`LiquifactEscrow::get_investor_yield_bps`] is its historical
+    /// alias and returns the same value. Pure read — no auth required, no state mutation.
+    pub fn get_effective_yield_bps(env: Env, investor: Address) -> i64 {
+        Self::get_investor_yield_bps(env, investor)
     }
 
     /// Effective yield (bps) for this investor after their **first** deposit; later [`LiquifactEscrow::fund`]
@@ -6626,126 +6583,6 @@ impl LiquifactEscrow {
         env.storage().instance().get(&DataKey::PausedAt)
     }
 
-    /// Set or clear compliance hold. Only the **current** [`InvoiceEscrow::admin`] may call.
-    ///
-    /// **Clearing:** always requires the current admin's authorization — there is no timelock,
-    /// council override, or break-glass entrypoint. After
-    /// [`LiquifactEscrow::propose_admin`] and [`LiquifactEscrow::accept_admin`], only the **new**
-    /// admin can clear a persisted hold.
-    ///
-    /// **Governance posture:** production `admin` must be a multisig or governed contract so
-    /// hold + key loss cannot strand funds without an off-chain recovery vote that executes
-    /// `propose_admin`, `accept_admin`, then `clear_legal_hold`. See
-    /// `docs/escrow-legal-hold.md`.
-    pub fn set_legal_hold(env: Env, active: bool) {
-        let escrow = Self::load_escrow_require_admin(&env);
-
-        let currently_active = Self::legal_hold_active(&env);
-
-        // Setting false when no hold is active is a documented no-op with no event.
-        if !active && !currently_active {
-            return;
-        }
-
-        // Setting true while already active fails — prevents silently discarding a
-        // pending clear request. The caller must cancel the pending request first via
-        // cancel_clear_legal_hold, then re-assert if needed.
-        if active && currently_active {
-            fail(&env, EscrowError::LegalHoldAlreadyActive);
-        }
-
-        if !active && currently_active {
-            let delay = Self::get_legal_hold_clear_delay(env.clone());
-            if delay > 0 {
-                let clearable_at: Option<u64> =
-                    env.storage().instance().get(&DataKey::LegalHoldClearableAt);
-                ensure(
-                    &env,
-                    clearable_at.is_some(),
-                    EscrowError::LegalHoldClearRequestMissing,
-                );
-                let now = env.ledger().timestamp();
-                ensure(
-                    &env,
-                    now >= clearable_at.unwrap(),
-                    EscrowError::LegalHoldClearNotReady,
-                );
-            }
-        }
-
-        // If re-asserting the hold (active=true) while a pending clear exists, cancel it
-        // and emit LegalHoldClearCancelled before updating state.
-        // (This path is now unreachable due to the LegalHoldAlreadyActive guard above,
-        // but kept defensively for any future state where this could be reached.)
-        if active {
-            if env.storage().instance().has(&DataKey::LegalHoldClearableAt) {
-                env.storage()
-                    .instance()
-                    .remove(&DataKey::LegalHoldClearableAt);
-
-                LegalHoldClearCancelled {
-                    name: symbol_short!("lh_cancel"),
-                    invoice_id: escrow.invoice_id.clone(),
-                }
-                .publish(&env);
-            }
-        } else {
-            env.storage()
-                .instance()
-                .remove(&DataKey::LegalHoldClearableAt);
-        }
-
-        env.storage().instance().set(&DataKey::LegalHold, &active);
-
-        LegalHoldChanged {
-            name: symbol_short!("legalhld"),
-            invoice_id: escrow.invoice_id.clone(),
-            active: if active { 1 } else { 0 },
-        }
-        .publish(&env);
-    }
-
-    /// Schedule a compliance hold clear window. The current admin must authorize.
-    ///
-    /// If a non-zero clear delay is configured, the hold may not be lifted until the
-    /// returned ledger timestamp is reached.
-    ///
-    /// # Errors
-    ///
-    /// | Condition | Typed error |
-    /// |-----------|-------------|
-    /// | `timestamp + delay` overflows | [`EscrowError::LegalHoldClearDelayOverflow`] |
-    pub fn request_clear_legal_hold(env: Env) {
-        let escrow = Self::load_escrow_require_admin(&env);
-
-        // Cannot request a clear when no hold is active — there is nothing to clear.
-        ensure(
-            &env,
-            Self::legal_hold_active(&env),
-            EscrowError::LegalHoldNotActive,
-        );
-
-        let now = env.ledger().timestamp();
-        let delay = Self::get_legal_hold_clear_delay(env.clone());
-        let clearable_at = if delay == 0 {
-            now
-        } else {
-            now.checked_add(delay)
-                .unwrap_or_else(|| fail(&env, EscrowError::LegalHoldClearDelayOverflow))
-        };
-
-        env.storage()
-            .instance()
-            .set(&DataKey::LegalHoldClearableAt, &clearable_at);
-
-        LegalHoldClearRequested {
-            name: symbol_short!("lh_req"),
-            invoice_id: escrow.invoice_id.clone(),
-            clearable_at,
-        }
-        .publish(&env);
-    }
-
     /// Enable or disable the investor allowlist. When enabled, only addresses with
     /// [`DataKey::InvestorAllowlisted`] set to true may fund the escrow.
     pub fn set_allowlist_active(env: Env, active: bool) {
@@ -7174,6 +7011,35 @@ impl LiquifactEscrow {
             .unwrap_or((false, 0u32))
     }
 
+    /// Public API: freeze statuses `(frozen, reason_code)` for `investors` in input order.
+    ///
+    /// Bounded by [`MAX_INVESTOR_READ_BATCH`]. Pure view: no auth required and no state
+    /// mutations; absent [`DataKey::InvestorFrozen`] entries return `(false, 0)`.
+    ///
+    /// # Errors
+    /// Panics with [`EscrowError::ContributionReadBatchTooLarge`] when `investors.len()`
+    /// exceeds [`MAX_INVESTOR_READ_BATCH`].
+    pub fn get_investor_freezes(env: Env, investors: Vec<Address>) -> Vec<(bool, u32)> {
+        let len = investors.len();
+        ensure(
+            &env,
+            len <= MAX_INVESTOR_READ_BATCH,
+            EscrowError::ContributionReadBatchTooLarge,
+        );
+
+        let mut result = Vec::new(&env);
+        for i in 0..len {
+            let investor = investors.get(i).unwrap();
+            let entry: (bool, u32) = env
+                .storage()
+                .persistent()
+                .get(&DataKey::InvestorFrozen(investor))
+                .unwrap_or((false, 0u32));
+            result.push_back(entry);
+        }
+        result
+    }
+
     /// Returns a paginated list of allowlisted investor addresses.
     ///
     /// Pages over persistent slot storage for efficient enumeration.
@@ -7313,98 +7179,6 @@ impl LiquifactEscrow {
         expiry == 0 || env.ledger().timestamp() < expiry
     }
 
-    /// Convenience alias for [`LiquifactEscrow::set_legal_hold`] with `active = false`.
-    pub fn clear_legal_hold(env: Env) {
-        Self::set_legal_hold(env, false);
-    }
-
-    /// Clear the legal hold after the timelock delay has expired.
-    ///
-    /// Requires [`DataKey::LegalHoldClearableAt`] to be set and the current
-    /// ledger timestamp to be >= that value. This is the timelocked path;
-    /// [`LiquifactEscrow::set_legal_hold`] with `active = false` remains
-    /// available as an immediate emergency override.
-    ///
-    /// **Authorization:** [`InvoiceEscrow::admin`].
-    ///
-    /// # Panics
-    /// - If no clear request is pending.
-    /// - If the timelock has not yet expired.
-    pub fn clear_legal_hold_after_delay(env: Env) {
-        let escrow = Self::get_escrow(env.clone());
-        escrow.admin.require_auth();
-
-        // Cannot clear when no hold is active.
-        ensure(
-            &env,
-            Self::legal_hold_active(&env),
-            EscrowError::LegalHoldNotActive,
-        );
-
-        ensure(
-            &env,
-            env.storage().instance().has(&DataKey::LegalHoldClearableAt),
-            EscrowError::LegalHoldClearRequestMissing,
-        );
-        let clearable_at: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::LegalHoldClearableAt)
-            .unwrap();
-
-        let now = env.ledger().timestamp();
-        ensure(
-            &env,
-            now >= clearable_at,
-            EscrowError::LegalHoldClearNotReady,
-        );
-
-        env.storage()
-            .instance()
-            .remove(&DataKey::LegalHoldClearableAt);
-
-        env.storage().instance().set(&DataKey::LegalHold, &false);
-
-        // Use the unified "legalhld" topic — previously emitted "legal_h" which caused
-        // indexers routing on topic[0] to miss half of the hold transitions.
-        LegalHoldChanged {
-            name: symbol_short!("legalhld"),
-            invoice_id: escrow.invoice_id,
-            active: 0,
-        }
-        .publish(&env);
-    }
-    /// Cancel a pending legal-hold clear request.
-    ///
-    /// Removes [`DataKey::LegalHoldClearableAt`], aborting the timelock. The hold
-    /// stays active. A fresh [`LiquifactEscrow::request_clear_legal_hold`] restarts
-    /// the full delay.
-    ///
-    /// **Authorization:** [`InvoiceEscrow::admin`].
-    ///
-    /// # Panics
-    /// If no clear request is pending.
-    pub fn cancel_clear_legal_hold(env: Env) {
-        let escrow = Self::get_escrow(env.clone());
-        escrow.admin.require_auth();
-
-        ensure(
-            &env,
-            env.storage().instance().has(&DataKey::LegalHoldClearableAt),
-            EscrowError::LegalHoldClearRequestMissing,
-        );
-
-        env.storage()
-            .instance()
-            .remove(&DataKey::LegalHoldClearableAt);
-
-        LegalHoldClearCancelled {
-            name: symbol_short!("lh_cancel"),
-            invoice_id: escrow.invoice_id.clone(),
-        }
-        .publish(&env);
-    }
-
     pub fn update_funding_target(env: Env, new_target: i128) -> InvoiceEscrow {
         let mut escrow = Self::load_escrow_require_admin(&env);
 
@@ -7437,7 +7211,7 @@ impl LiquifactEscrow {
         // amount, promote the escrow to funded and capture the immutable close snapshot
         // exactly once — mirroring the promotion logic in `fund`/`fund_with_commitment`.
         if escrow.funded_amount > 0
-            && escrow.funded_amount >= new_target
+            && funding_target_reached(&escrow)
             && !env
                 .storage()
                 .instance()
@@ -8405,7 +8179,7 @@ impl LiquifactEscrow {
         escrow.funded_amount = new_funded_amount;
 
         let old_status = escrow.status;
-        if escrow.status == 0 && escrow.funded_amount >= escrow.funding_target {
+        if escrow.status == 0 && funding_target_reached(&escrow) {
             escrow.status = 1;
             if !env
                 .storage()
@@ -9380,10 +9154,13 @@ impl LiquifactEscrow {
     /// # Returns
     ///
     /// - `0` when escrow is not yet settled (status != 2)
+    /// - `0` when an operational pause covering investor claims is active
     /// - `0` when a legal hold blocks investor claims
+    /// - `0` when the investor is frozen (`DataKey::InvestorFrozen`)
     /// - `0` when the investor has already claimed their payout
     /// - `0` when the current ledger timestamp is before the investor's claim-not-before time
-    /// - Otherwise, the gross payout from [`LiquifactEscrow::compute_investor_payout`]
+    /// - Otherwise, the net claimable payout after platform fee from
+    ///   [`LiquifactEscrow::calculate_claim_split`]
     ///
     /// # Authorization
     ///
@@ -9395,17 +9172,32 @@ impl LiquifactEscrow {
             return 0;
         }
 
-        // Check 2: Legal hold must not be active
+        // Check 2: Operational pause covering claims must not be active
+        if Self::paused_blocks(&env, PauseEntry::Claims) {
+            return 0;
+        }
+
+        // Check 3: Legal hold must not be active
         if Self::legal_hold_active(&env) {
             return 0;
         }
 
-        // Check 3: Investor must not have claimed yet
+        // Check 4: Investor must not be frozen
+        let (frozen, _reason): (bool, u32) = env
+            .storage()
+            .persistent()
+            .get(&DataKey::InvestorFrozen(investor.clone()))
+            .unwrap_or((false, 0u32));
+        if frozen {
+            return 0;
+        }
+
+        // Check 5: Investor must not have claimed yet
         if Self::get_persistent_investor_claimed(&env, investor.clone()) {
             return 0;
         }
 
-        // Check 4: Current time must be >= investor's claim-not-before
+        // Check 6: Current time must be >= investor's claim-not-before
         let not_before = Self::get_persistent_investor_claim_not_before(&env, investor.clone());
         let now = env.ledger().timestamp();
         if now < not_before {
