@@ -94,13 +94,11 @@ The following operations are valid while the escrow remains in status `0` but do
 |------------|-------------|
 | `fund()` / `fund_with_commitment()` / `fund_batch()` | Adds investor principal; status only flips to 1 when target is met |
 | `unfund()` | Reduces investor principal; status stays 0 |
-| `raise_max_per_investor()` | Admin raises per-investor cap |
-| `lower_max_per_investor()` | Admin lowers per-investor cap |
+| `raise_max_per_investor()` | Admin raises the per-investor cap (there is no lowering counterpart) |
 | `raise_max_unique_investors()` | Admin raises unique investor cap |
 | `lower_max_unique_investors()` | Admin lowers unique investor cap |
 | `lower_min_contribution_floor()` | Admin lowers the per-deposit minimum |
-| `extend_funding_deadline()` | Admin pushes the funding deadline forward |
-| `update_funding_deadline()` | Admin sets or updates the deadline |
+| `extend_funding_deadline()` | Admin pushes the funding deadline forward (extend-only; bounded by `MAX_FUNDING_DEADLINE_EXTENSIONS` = 3 calls and `MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS` = 30 days of cumulative added time) |
 | `set_legal_hold()` | Admin toggles compliance hold |
 | `propose_admin()` / `accept_admin()` | Admin key rotation |
 

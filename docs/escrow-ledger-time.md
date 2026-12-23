@@ -257,28 +257,43 @@ Maturity can only be changed while the escrow is **Open** (status == 0):
 This prevents retroactive maturity changes after investors have
 committed funds.
 
-## `update_funding_deadline` — Open State Only
+## `extend_funding_deadline` — Open State Only, Extend-Only
 
-An existing funding deadline can be moved forward while the escrow is **Open** (status == 0)
-and the current deadline has not elapsed:
+An existing funding deadline can only be **pushed further into the future** while the escrow
+is **Open** (status == 0) and the current deadline has not elapsed:
 
 | Status | `extend_funding_deadline` result |
 |--------|----------------------------------|
 | 0 — Open | ✅ Allowed |
-| 1 — Funded | ❌ Panics: "Funding deadline can only be updated in Open state" |
-| 2 — Settled | ❌ Panics: "Funding deadline can only be updated in Open state" |
-| 3 — Withdrawn | ❌ Panics: "Funding deadline can only be updated in Open state" |
-| 4 — Cancelled | ❌ Panics: "Funding deadline can only be updated in Open state" |
+| 1 — Funded | ❌ Panics: `FundingDeadlineUpdateNotOpen` (171) |
+| 2 — Settled | ❌ Panics: `FundingDeadlineUpdateNotOpen` (171) |
+| 3 — Withdrawn | ❌ Panics: `FundingDeadlineUpdateNotOpen` (171) |
+| 4 — Cancelled | ❌ Panics: `FundingDeadlineUpdateNotOpen` (171) |
 
 **Validation:**
-- A deadline must already exist.
-- `new_deadline` must be strictly greater than the stored deadline.
-- If `maturity > 0`, `new_deadline` must be strictly before maturity.
+- A deadline must already exist; a missing deadline fails with `FundingDeadlineNotExtended` (206).
+- `new_deadline` must be strictly greater than the stored deadline
+  (`FundingDeadlineNotExtended`, 206).
+- The current deadline must not have elapsed (`FundingDeadlinePassed`, 164).
+- If `maturity > 0`, `new_deadline` must be strictly before maturity
+  (`FundingDeadlineAtOrAfterMaturity`, 218).
 - If no deadline exists, `is_funding_expired()` returns `false`.
 
-**Event:** `FundingDeadlineExtended` carries `invoice_id`, `old_deadline`, and `new_deadline`.
+**Extension caps (both enforced):**
+- **Count cap:** at most `MAX_FUNDING_DEADLINE_EXTENSIONS` (3) extension calls per escrow;
+  the next call panics with `FundingDeadlineExtensionLimitReached` (252).
+- **Total-time cap:** `new_deadline - original_deadline` must stay within
+  `MAX_FUNDING_DEADLINE_TOTAL_EXTENSION_SECS` (30 days); a longer cumulative extension panics
+  with `FundingDeadlineExtensionTooLong` (253).
 
-Indexers should listen for this event to track extended countdowns per invoice.
+The read entrypoint `get_funding_deadline_extensions()` returns
+`(extensions_used, original_deadline)` so operators can check remaining headroom before
+submitting an extension.
+
+**Events:** `FundingDeadlineExtended` carries `invoice_id`, `old_deadline`, and `new_deadline`;
+`FundingDeadlineExtensionStats` carries `extensions_used` and `original_deadline`.
+
+Indexers should listen for these events to track extended countdowns per invoice.
 
 ---
 

@@ -776,7 +776,7 @@ pub enum EscrowError {
     NoCollateralToClear = 169,
     /// The computed investor payout is zero; nothing to transfer.
     PayoutZero = 170,
-    /// `update_funding_deadline` was called on a non-open escrow (status != 0).
+    /// `extend_funding_deadline` was called on a non-open escrow (status != 0).
     FundingDeadlineUpdateNotOpen = 171,
     /// [`LiquifactEscrow::extend_funding_deadline`] did not strictly extend the stored deadline.
     FundingDeadlineNotExtended = 206,
