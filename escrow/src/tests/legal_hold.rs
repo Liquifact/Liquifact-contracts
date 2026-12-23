@@ -483,14 +483,15 @@ fn cancel_clear_legal_hold_with_pending_request_succeeds() {
 }
 
 #[test]
-#[should_panic(expected = "HostError: Error(Contract, #150)")]
-#[ignore = "upstream latent: escrow API/test drift"]
-fn cancel_clear_legal_hold_without_pending_request_panics() {
+fn cancel_clear_legal_hold_without_pending_request_returns_error() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
     init_open(&client, &env, &admin, &sme, "LHB002");
     client.set_legal_hold(&true);
-    client.cancel_clear_legal_hold();
+    assert_contract_error(
+        client.try_cancel_clear_legal_hold(),
+        EscrowError::LegalHoldClearRequestMissing,
+    );
 }
 
 #[test]
@@ -506,22 +507,21 @@ fn cancel_clear_legal_hold_by_non_admin_panics() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn cancel_clear_legal_hold_allows_new_request_after_cancellation() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
-    init_open(&client, &env, &admin, &sme, "LHB004");
+    init_open_with_clear_delay(&client, &env, &admin, &sme, "LHB004", Some(100));
     client.set_legal_hold(&true);
     client.request_clear_legal_hold();
-    // Cancel and re-request still yields a valid clearable_at.
+    let first_clearable_at = client.get_legal_hold_clearable_at().unwrap();
+
     client.cancel_clear_legal_hold();
+    assert!(client.get_legal_hold_clearable_at().is_none());
+    env.ledger()
+        .set_timestamp(env.ledger().timestamp() + 1);
     client.request_clear_legal_hold();
-    let after_request = client.get_legal_hold_clearable_at();
-    assert!(
-        after_request.is_some(),
-        "clearable_at must be set after re-request"
-    );
-    // after clearable_at - delay expected
+    let second_clearable_at = client.get_legal_hold_clearable_at().unwrap();
+    assert!(second_clearable_at > first_clearable_at);
 }
 
 // ── 9. Default state ─────────────────────────────────────────────────────────
