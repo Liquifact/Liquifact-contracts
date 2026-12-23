@@ -636,6 +636,8 @@ pub enum EscrowError {
     ContributionReadBatchTooLarge = 203,
     /// [`LiquifactEscrow::get_investor_claim_statuses`] exceeded [`MAX_INVESTOR_READ_BATCH`].
     ClaimStatusReadBatchTooLarge = 281,
+    /// [`LiquifactEscrow::get_investor_claim_statuses`] exceeded [`MAX_INVESTOR_READ_BATCH`].
+    ClaimStatusReadBatchTooLarge = 319,
     /// [`LiquifactEscrow::update_funding_target`] received a non-positive target.
     TargetNotPositive = 72,
     /// [`LiquifactEscrow::update_funding_target`] called while escrow is not open.
@@ -5095,6 +5097,30 @@ impl LiquifactEscrow {
         }
         result
     }
+    /// Public API: claim statuses recorded for `investors` in the same order as the input.
+    ///
+    /// This bounded read batches the same persistent-storage lookup used by
+    /// [`LiquifactEscrow::is_investor_claimed`]. Unknown addresses return `false`.
+    ///
+    /// # Errors
+    /// Panics with [`EscrowError::ClaimStatusReadBatchTooLarge`] when `investors.len()`
+    /// exceeds [`MAX_INVESTOR_READ_BATCH`].
+    pub fn get_investor_claim_statuses(env: Env, investors: Vec<Address>) -> Vec<bool> {
+        let len = investors.len();
+        ensure(
+            &env,
+            len <= MAX_INVESTOR_READ_BATCH,
+            EscrowError::ClaimStatusReadBatchTooLarge,
+        );
+
+        let mut result = Vec::new(&env);
+        for i in 0..len {
+            let investor = investors.get(i).unwrap();
+            result.push_back(Self::get_persistent_investor_claimed(&env, investor));
+        }
+        result
+    }
+
     /// Returns a paginated list of investor addresses who have contributed to this escrow.
     ///
     /// Legacy instances that predate this feature will return an empty list (backward compatible under ADR-007).
