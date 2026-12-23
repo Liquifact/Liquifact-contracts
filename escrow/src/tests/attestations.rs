@@ -63,9 +63,9 @@ fn remaining_attestation_slots(client: &LiquifactEscrowClient<'_>) -> u32 {
 // bind_primary_attestation_hash — single-set invariant
 // ---------------------------------------------------------------------------
 
-/// Happy path: first bind succeeds and is readable via the getter.
+/// Happy path: first bind succeeds, is readable via the getter, and emits
+/// `att_bind`; a second bind is rejected with `PrimaryAttestationAlreadyBound`.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_bind_primary_hash_stores_and_reads() {
     let env = Env::default();
     let (client, _) = setup_with_init(&env);
@@ -88,6 +88,15 @@ fn test_bind_primary_hash_stores_and_reads() {
         }
         .to_xdr(&env, &contract_id)
     );
+
+    // Single-set invariant from the read side: rebinding (same or different
+    // digest) must fail with the typed error and leave the stored hash intact.
+    let second = digest(&env, 0xCD);
+    assert_contract_error(
+        client.try_bind_primary_attestation_hash(&second),
+        EscrowError::PrimaryAttestationAlreadyBound,
+    );
+    assert_eq!(client.get_primary_attestation_hash(), Some(d));
 }
 
 /// Before any bind the getter returns `None`.
@@ -834,17 +843,35 @@ fn test_revoked_digests_view_large_limit_caps_to_max_page() {
     );
 }
 
+/// The revoked-digests view honours both sides of the page-limit boundary:
+/// `limit == MAX_ATTESTATION_READ_PAGE` returns a full page, while any larger
+/// limit is rejected with `AttestationReadLimitTooLarge` instead of being
+/// silently clamped (see `docs/escrow-attestations.md`).
 #[test]
-#[ignore = "branch-specific latent failure"]
 fn test_revoked_digests_view_caps_limit() {
     let env = Env::default();
     let (client, _) = setup_with_init(&env);
-    for i in 0u8..10 {
+    for i in 0u8..25 {
         client.append_attestation_digest(&digest(&env, i));
         client.revoke_attestation_digest(&(i as u32));
     }
-    let page = client.get_revoked_attestation_digests(&0, &100);
+
+    // Exactly the maximum page size is accepted and returns a full page.
+    let page = client.get_revoked_attestation_digests(&0, &crate::MAX_ATTESTATION_READ_PAGE);
     assert_eq!(page.len(), crate::MAX_ATTESTATION_READ_PAGE);
+    assert_eq!(page.get(0).unwrap().digest, digest(&env, 0));
+    assert_eq!(
+        page.get(crate::MAX_ATTESTATION_READ_PAGE - 1)
+            .unwrap()
+            .digest,
+        digest(&env, (crate::MAX_ATTESTATION_READ_PAGE - 1) as u8)
+    );
+
+    // One above the maximum is a typed read-boundary error, never a clamp.
+    assert_contract_error(
+        client.try_get_revoked_attestation_digests(&0, &(crate::MAX_ATTESTATION_READ_PAGE + 1)),
+        EscrowError::AttestationReadLimitTooLarge,
+    );
 }
 
 // ---------------------------------------------------------------------------
