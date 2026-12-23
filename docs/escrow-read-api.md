@@ -335,9 +335,12 @@ Returns `true` when a compliance hold is active; blocks `settle`, `withdraw`, `c
 
 ## `is_fully_funded() → bool`
 
-**Derived from:** `DataKey::Escrow` (`funded_amount`, `funding_target`)
+**Storage key:** `DataKey::Escrow`  
+**Signature:** `pub fn is_fully_funded(env: Env) -> bool`
 
 Returns `true` when `funded_amount >= funding_target`.
+
+**Requires initialization:** Yes — calls `get_escrow` internally and emits [`EscrowError::EscrowNotInitialized`] (code 20) if called before `init`.
 
 ### Purpose
 
