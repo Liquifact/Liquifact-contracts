@@ -3340,7 +3340,6 @@ fn test_cancel_funding_preserves_funded_amount() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_sweep_terminal_dust_allowed_in_cancelled_state() {
     let env = Env::default();
 
@@ -3350,25 +3349,30 @@ fn test_sweep_terminal_dust_allowed_in_cancelled_state() {
 
     let (token, treasury) = init_with_token(&env, &client, &admin, &sme);
 
-    let contract_id = client.address.clone();
+    let _contract_id = client.address.clone();
 
-    // Mint slightly more than the investor contributes to leave dust
-
+    // Mint slightly more than the investor contributes to leave dust.
     token.stellar.mint(&investor, &(TARGET / 2 + 1));
 
     client.fund(&investor, &(TARGET / 2));
 
     client.cancel_funding();
 
+    // Liability-floor rule: sweep_terminal_dust checks
+    // `balance - sweep_amt >= funded_amount - distributed_principal`.
+    // After all investors are refunded, outstanding principal is 0, so the
+    // treasury may sweep remaining dust from a cancelled escrow.
     client.refund(&investor);
 
-    // 1 unit of dust remains in the contract
-
+    // 1 unit of dust remains in the contract after the full refund.
     let swept = client.sweep_terminal_dust(&1i128);
 
     assert_eq!(swept, 1i128);
-
     assert_eq!(token.token.balance(&treasury), 1i128);
+
+    // A second sweep attempt finds no dust left.
+    let swept_again = client.sweep_terminal_dust(&1i128);
+    assert_eq!(swept_again, 0i128);
 }
 
 // ─── Commitment first-deposit-only invariant (issue #260) ────────────────────
@@ -5808,7 +5812,6 @@ fn test_update_funding_target_settled_rejected() {
 /// emits `fund_tgt` with the correct old/new values.
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_update_funding_target_raise_stays_open_emits_event() {
     use crate::FundingTargetUpdated;
 
@@ -5882,7 +5885,6 @@ fn test_update_funding_target_raise_stays_open_emits_event() {
 /// `fund_tgt` event still fires.
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_update_funding_target_exact_funded_amount_promotes_to_funded() {
     use crate::FundingTargetUpdated;
 
