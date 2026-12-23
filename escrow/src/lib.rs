@@ -4809,6 +4809,16 @@ impl LiquifactEscrow {
             .unwrap_or(DEFAULT_ATTESTATION_LIMIT)
     }
 
+    /// Returns the append-log usage and remaining configured capacity as `(used, remaining)`.
+    ///
+    /// This read-only view is safe before initialization. `remaining` saturates at zero if
+    /// existing log usage ever exceeds the configured limit.
+    pub fn get_attestation_log_stats(env: Env) -> (u32, u32) {
+        let used = Self::load_attestation_log(&env).len();
+        let remaining = Self::get_attestation_limit(env).saturating_sub(used);
+        (used, remaining)
+    }
+
     /// Admin-only setter for the attestation append-log limit.
     /// Rejects values outside `[MIN_ATTESTATION_LIMIT, MAX_ATTESTATION_LIMIT]` with
     /// [`EscrowError::AttestationLimitOutOfRange`] and emits [`AttestationLimitUpdated`].
