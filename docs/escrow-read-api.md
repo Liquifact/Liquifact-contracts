@@ -43,6 +43,21 @@ re-implementing storage reads to guarantee identical semantics.
 **Maturity & Settlement:**
 - [has_maturity_lock](#has_maturity_lock--bool)
 - [get_funding_close_snapshot](#get_funding_close_snapshot--optionfundingclosesnapshot)
+- [is_settleable](#is_settleable--bool)
+- [get_settlement_readiness](#get_settlement_readiness--settlementreadiness)
+- [get_settlement_config](#get_settlement_config--settlementconfig)
+- [get_settlement_shortfall](#get_settlement_shortfall--i128)
+- [get_repayment_status](#get_repayment_status--i128-i128)
+- [get_settled_at](#get_settled_at--optionu64)
+- [get_claim_progress](#get_claim_progress--u32-u32-i128)
+- [get_partial_close_min_bps](#get_partial_close_min_bps--u32)
+
+**Fee Schedules & Performance Fees:**
+- [get_active_fee_schedule](#get_active_fee_schedule--optionfeeschedule)
+- [get_pending_fee_schedule](#get_pending_fee_schedule--optionfeeschedule)
+- [get_previous_fee_schedule](#get_previous_fee_schedule--optionfeeschedule)
+- [get_performance_fee_bps](#get_performance_fee_bps--u32)
+- [preview_claim_split](#preview_claim_splitinvestor-address--i128-i128)
 - [get_maturity_max_horizon](#get_maturity_max_horizon--u64)
 
 **Tier Lookup:**
@@ -51,6 +66,7 @@ re-implementing storage reads to guarantee identical semantics.
 **Per-Investor State:**
 - [get_contribution](#get_contributioninvestor-address--i128)
 - [get_unique_funder_count](#get_unique_funder_count--u32)
+- [get_effective_yield_bps](#get_effective_yield_bpsinvestor-address--i64)
 - [get_investor_yield_bps](#get_investor_yield_bpsinvestor-address--i64)
 - [get_investor_claim_not_before](#get_investor_claim_not_beforeinvestor-address--u64)
 - [is_investor_claimed](#is_investor_claimedinvestor-address--bool)
@@ -85,6 +101,19 @@ re-implementing storage reads to guarantee identical semantics.
 **Distributed Principal:**
 - [get_distributed_principal](#get_distributed_principal--i128)
 - [get_reconciliation](#get_reconciliation--reconciliationview)
+
+**Callback Binding:**
+- [get_callback](#get_callbacknonce-u64--optioncallbackcontext)
+- [get_callback_nonce](#get_callback_nonce--u64)
+- [is_callback_consumed](#is_callback_consumednonce-u64--bool)
+
+**Timelocked Upgrades:**
+- [get_pending_upgrade](#get_pending_upgrade--optionbytesn32-u64)
+
+**Storage, Schema & Yield Config:**
+- [get_storage_limit](#get_storage_limit--u32)
+- [get_collateral_version](#get_collateral_version--u32)
+- [get_yield_tier_config](#get_yield_tier_config--yieldtierconfig)
 
 ---
 
@@ -1061,6 +1090,383 @@ loop:
   process(page)
   start += page.len()
 ```
+
+---
+
+## Fee Schedules & Performance Fees
+
+Fee schedules are stored under `FeeScheduleStorageKey::{Active, Pending, Previous}` in instance storage (separate from `DataKey`).
+
+### `FeeSchedule` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `fee_bps` | `u32` | Actual fee in basis points. |
+| `min_fee_bps` | `u32` | Named lower bound validated by `submit_fee_schedule` and exposed for off-chain audit. |
+| `max_fee_bps` | `u32` | Named upper bound validated by `submit_fee_schedule` and exposed for off-chain audit. |
+| `activation_ledger` | `u32` | Ledger sequence number at which the schedule becomes active. |
+
+**Boundary activation semantics:** All three fee-schedule views compute boundary activations on the fly against `env.ledger().sequence()`. Once a pending schedule's `activation_ledger <= env.ledger().sequence()`, `get_active_fee_schedule` immediately reports that pending schedule as active, `get_pending_fee_schedule` returns `None`, and `get_previous_fee_schedule` reports the stored `Active` schedule — all **before** `activate_fee_schedule` is called to promote storage.
+
+---
+
+### `get_active_fee_schedule() → Option<FeeSchedule>`
+
+**Storage keys:** `FeeScheduleStorageKey::Active`, `FeeScheduleStorageKey::Pending`  
+**Signature:** `pub fn get_active_fee_schedule(env: Env) -> Option<FeeSchedule>`
+
+Returns the active `FeeSchedule` for the current ledger, computing any not-yet-promoted boundary activation on the fly.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `None` if neither an active nor a matured pending schedule exists; does not require initialization or settlement.
+
+**Boundary semantics:**
+- If `Pending` is `Some(p)` and `p.activation_ledger <= env.ledger().sequence()`, returns `Some(p)` — even before `activate_fee_schedule` has been called.
+- Otherwise, returns the stored `Active` schedule (`Some(active)` or `None`).
+
+---
+
+### `get_pending_fee_schedule() → Option<FeeSchedule>`
+
+**Storage key:** `FeeScheduleStorageKey::Pending`  
+**Signature:** `pub fn get_pending_fee_schedule(env: Env) -> Option<FeeSchedule>`
+
+Returns the pending `FeeSchedule` that will activate at a future ledger.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `None` before any pending schedule is submitted; does not require initialization or settlement.
+
+**Boundary semantics:**
+- If `Pending` is `Some(p)` and `p.activation_ledger > env.ledger().sequence()`, returns `Some(p)`.
+- Once `p.activation_ledger <= env.ledger().sequence()`, returns `None` (it is now reported by `get_active_fee_schedule` instead).
+
+---
+
+### `get_previous_fee_schedule() → Option<FeeSchedule>`
+
+**Storage keys:** `FeeScheduleStorageKey::Active`, `FeeScheduleStorageKey::Pending`, `FeeScheduleStorageKey::Previous`  
+**Signature:** `pub fn get_previous_fee_schedule(env: Env) -> Option<FeeSchedule>`
+
+Returns the previously active `FeeSchedule` after a boundary activation.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `None` before any schedule replacement has occurred; does not require initialization or settlement.
+
+**Boundary semantics:**
+- If `Pending` is `Some(p)` and `p.activation_ledger <= env.ledger().sequence()`, returns the stored `Active` schedule (`Some(active)` or `None`), reflecting the pending boundary transition before `activate_fee_schedule` is called.
+- Otherwise, reads `FeeScheduleStorageKey::Previous` as `Option<Option<FeeSchedule>>` and flattens it (returning `None` if unset or after the first activation when no prior schedule existed).
+
+---
+
+### `get_performance_fee_bps() → u32`
+
+**Storage key:** `DataKey::PerformanceFeeBps`  
+**Signature:** `pub fn get_performance_fee_bps(env: Env) -> u32`
+
+Returns the current performance fee in basis points applied to investor coupon payouts.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `0` when absent (before initialization or when no performance fee has been configured).
+
+---
+
+### `preview_claim_split(investor: Address) → (i128, i128)`
+
+**Storage keys:** Reads `compute_investor_payout`, `DataKey::InvestorContribution(investor)`, and `DataKey::PerformanceFeeBps`  
+**Signature:** `pub fn preview_claim_split(env: Env, investor: Address) -> (i128, i128)`
+
+Read-only preview of `(net, fee)` for an investor's claim payout, using the same `calculate_claim_split` helper as `claim_investor_payout`:
+
+```text
+coupon = max(payout - contribution, 0)
+fee    = floor(coupon * performance_fee_bps / 10_000)
+net    = payout - fee
+```
+
+**Requires initialization:** Yes — calls `compute_investor_payout`, which reads `DataKey::Escrow` and emits `EscrowError::EscrowNotInitialized` if called before `init`.  
+**Pre-settlement behaviour:** Before the escrow is funded (no `FundingCloseSnapshot`), `compute_investor_payout` returns `0`, so `preview_claim_split` returns `(0, 0)`. Once funded (before or after settlement), it computes the projected `(net, fee)` from the investor's payout and contribution.
+
+---
+
+## Settlement Views
+
+### `is_settleable() → bool`
+
+**Storage keys:** `DataKey::LegalHold`, `DataKey::Escrow`  
+**Signature:** `pub fn is_settleable(env: Env) -> bool`
+
+Returns `true` when `settle()` would succeed for the current ledger state, using the internal `settleable_now` gate:
+1. No active legal hold (`!legal_hold_active`).
+2. Escrow is in funded status (`escrow.status == 1`).
+3. Maturity is reached (`escrow.maturity == 0 || env.ledger().timestamp() >= escrow.maturity`).
+
+**Requires initialization:** Yes — unless a legal hold is active (which short-circuits to `false`), calls `get_escrow` and emits `EscrowError::EscrowNotInitialized` if called before `init`.  
+**Pre-settlement behaviour:** Returns `false` while open (`status == 0`), when on legal hold, or before maturity; returns `true` when funded (`status == 1`), matured, and not on legal hold; returns `false` again after settlement (`status == 2`) or in any other non-funded status.
+
+---
+
+### `get_settlement_readiness() → SettlementReadiness`
+
+**Storage keys:** `DataKey::LegalHold`, `DataKey::Escrow`  
+**Signature:** `pub fn get_settlement_readiness(env: Env) -> SettlementReadiness`
+
+Bundles the settleable flag, legal-hold state, maturity-reached state, and derived `ready_now` boolean into a single read-only call, using the same `settleable_now` gate as `settle` and `partial_settle`.
+
+**Requires initialization:** Yes — calls `get_escrow` unconditionally and emits `EscrowError::EscrowNotInitialized` if called before `init`.  
+**Pre-settlement behaviour:** Reflects live `legal_hold_active` and `maturity_reached` flags; `is_settleable` and `ready_now` are `false` until funded (`status == 1`), matured, and free of legal hold.
+
+#### `SettlementReadiness` fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `is_settleable` | `bool` | Mirrors `is_settleable()`: funded (`status == 1`), matured, and not on legal hold. |
+| `legal_hold_active` | `bool` | `true` when a legal/compliance hold is currently active (blocks settlement). |
+| `maturity_reached` | `bool` | `true` when `maturity == 0` or `env.ledger().timestamp() >= maturity`. |
+| `ready_now` | `bool` | Single derived flag equal to `is_settleable`: `true` exactly when `settle` would succeed on the current ledger. |
+
+---
+
+### `get_settlement_config() → SettlementConfig`
+
+**Storage keys:** `DataKey::Escrow`, `DataKey::ProtocolFeeBps`, `DataKey::YieldTierTable`, `DataKey::MaturityMaxHorizon`, `DataKey::FundingDeadline`, `DataKey::MinContributionFloor`, `DataKey::MaxUniqueInvestorsCap`, `DataKey::MaxPerInvestorCap`  
+**Signature:** `pub fn get_settlement_config(env: Env) -> SettlementConfig`
+
+Returns a read-only snapshot of all settlement-relevant configuration parameters in a single call.
+
+**Requires initialization:** No — every storage key is read independently with safe defaults, so calling before `init` returns the pre-init defaults without panicking.  
+**Pre-settlement behaviour:** Returns the configured values (immutable post-`init` except where governance mutators apply) regardless of lifecycle status.
+
+#### `SettlementConfig` fields
+
+| Field | Type | Description | Pre-init default |
+|-------|------|-------------|------------------|
+| `yield_bps` | `i64` | Base coupon yield in basis points (`0..=10_000`). | `0` |
+| `maturity` | `u64` | Maturity timestamp (`0` means no maturity lock). | `0` |
+| `protocol_fee_bps` | `i64` | Immutable protocol fee in basis points applied at `withdraw`. | `0` |
+| `yield_tiers` | `Vec<YieldTier>` | Optional tier ladder for investor-specific yields. | Empty `Vec` |
+| `maturity_max_horizon` | `u64` | Maximum allowed maturity horizon in seconds from current ledger time. | `DEFAULT_MATURITY_MAX_HORIZON_SECS` |
+| `funding_deadline` | `Option<u64>` | Optional deadline after which new deposits are rejected. | `None` |
+| `min_contribution_floor` | `i128` | Minimum per-deposit amount in token base units (`0` = no floor). | `0` |
+| `max_unique_investors_cap` | `Option<u32>` | Optional cap on distinct investor addresses (`None` = unlimited). | `None` |
+| `max_per_investor_cap` | `Option<i128>` | Optional cap on total principal per single investor (`None` = unlimited). | `None` |
+
+---
+
+### `get_settlement_shortfall() → i128`
+
+**Storage keys:** `DataKey::Escrow`, `DataKey::FundingToken` (via `settlement_shortfall`)  
+**Signature:** `pub fn get_settlement_shortfall(env: Env) -> i128`
+
+Returns the amount the SME must transfer for `settle()` to pre-fund the full base-yield settlement pool, using the same `settle_amounts` and `settlement_shortfall` helpers as `settle()`.
+
+**Requires initialization:** No — returns `0` if `DataKey::Escrow` is absent.  
+**Pre-settlement behaviour:** Returns `0` for every status other than funded (`status == 1`), including open (`0`), settled (`2`), withdrawn (`3`), and cancelled (`4`). While funded (`status == 1`), returns the token shortfall required to cover `settle_pool`.
+
+---
+
+### `get_repayment_status() → (i128, i128)`
+
+**Storage keys:** `DataKey::Escrow`, `DataKey::FundingCloseSnapshot`, `DataKey::RepaidAmount`  
+**Signature:** `pub fn get_repayment_status(env: Env) -> (i128, i128)`
+
+Returns `(repaid_total, outstanding)` where `outstanding = settle_pool.saturating_sub(repaid_total)` using the same `base_settle_pool` formula as `get_settlement_pool`.
+
+**Requires initialization:** No — returns `(0, 0)` if `DataKey::Escrow` is absent.  
+**Pre-settlement behaviour:** Returns `(0, 0)` in open (`0`), funded (`1`), and cancelled (`4`) states. Returns `(repaid_total, outstanding)` only in settled (`2`) or withdrawn (`3`) states.
+
+---
+
+### `get_settled_at() → Option<u64>`
+
+**Storage key:** `DataKey::SettledAt`  
+**Signature:** `pub fn get_settled_at(env: Env) -> Option<u64>`
+
+Returns the ledger timestamp (seconds since Unix epoch) at which `settle()` transitioned status from `1 → 2`.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `None` before initialization, before settlement, or for legacy escrow instances settled before `DataKey::SettledAt` was introduced (ADR-007). Returns `Some(timestamp)` after `settle()`.
+
+---
+
+### `get_claim_progress() → (u32, u32, i128)`
+
+**Storage keys:** `DataKey::ClaimedInvestorCount`, `DataKey::UniqueFunderCount`, `DataKey::DistributedPrincipal`  
+**Signature:** `pub fn get_claim_progress(env: Env) -> (u32, u32, i128)`
+
+Returns `(claimed, total_investors, distributed_principal)`:
+- `claimed`: count of distinct investors whose settled payout has been claimed via `claim_investor_payout` or `push_investor_payouts` (`DataKey::ClaimedInvestorCount`, absent ⇒ `0`).
+- `total_investors`: total distinct investors with a positive contribution (`get_unique_funder_count()`).
+- `distributed_principal`: cumulative principal recorded in `DataKey::DistributedPrincipal` (`get_distributed_principal()`).
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `(0, 0, 0)` before initialization. Before settlement, `claimed` is `0`, `total_investors` reflects current distinct funders, and `distributed_principal` reflects any refunded principal (`0` unless cancelled and refunded).
+
+---
+
+### `get_partial_close_min_bps() → u32`
+
+**Storage key:** `DataKey::PartialCloseMinBps`  
+**Signature:** `pub fn get_partial_close_min_bps(env: Env) -> u32`
+
+Returns the minimum funded basis-points threshold required before `partial_settle` may close funding early.
+
+**Requires initialization:** No  
+**Pre-init / pre-settlement behaviour:** Returns `0` when absent (before initialization or when no threshold has been configured).
+
+
+## Callback Binding
+
+### `get_callback(nonce: u64) → Option<CallbackContext>`
+
+**Storage key:** `DataKey::CallbackContext(nonce)` (instance storage)
+**Signature:** `pub fn get_callback(env: Env, nonce: u64) -> Option<CallbackContext>`
+
+Returns the registered callback context for `nonce`.
+
+**Requires initialization:** No
+**Default when absent:** `None` (no callback registered for this nonce)
+
+**Return value:**
+- `Some(CallbackContext)` for a registered callback, whether consumed or not.
+- `None` when no callback was registered with `nonce`.
+
+**Related mutating entrypoints:**
+- `register_callback(origin, phase)` allocates the next nonce and stores a new `CallbackContext` with `consumed = false`.
+- `execute_callback(nonce, origin, phase)` validates the context and sets `consumed = true`.
+
+### `CallbackContext` fields
+
+| Field | Type | Description |
+|---|---|---|
+| `origin` | `Address` | External contract address authorized to execute this callback. |
+| `nonce` | `u64` | Unique invocation nonce assigned when the callback was registered. |
+| `phase` | `u32` | Expected lifecycle phase / flow identifier for this callback. |
+| `created_at` | `u64` | Ledger timestamp when this callback was registered. |
+| `consumed` | `bool` | Whether this callback has already been executed. |
+
+---
+
+### `get_callback_nonce() → u64`
+
+**Storage key:** `DataKey::CallbackNonce`
+**Signature:** `pub fn get_callback_nonce(env: Env) -> u64`
+
+Returns the current callback invocation nonce counter.
+
+**Requires initialization:** No
+**Default when absent:** `0` (no callbacks registered)
+
+**Return value:**
+- `u64` counter of the last allocated callback nonce.
+- `0` before any callback is registered.
+
+**Related mutating entrypoint:** `register_callback(origin, phase)` reads this counter, adds `1` with checked arithmetic, stores the new value, and returns the allocated nonce. The first registered callback receives nonce `1`.
+
+---
+
+### `is_callback_consumed(nonce: u64) → bool`
+
+**Storage key:** `DataKey::CallbackContext(nonce)` (instance storage)
+**Signature:** `pub fn is_callback_consumed(env: Env, nonce: u64) -> bool`
+
+Returns whether the callback for `nonce` has been consumed.
+
+**Requires initialization:** No
+**Default when absent:** `false` (unconsumed or non-existent callback)
+
+**Return value:**
+- `true` when a stored context exists and `context.consumed == true`.
+- `false` when the context is unconsumed or no context exists for `nonce`.
+
+**Related mutating entrypoints:** `register_callback(origin, phase)` stores `consumed = false`; `execute_callback(nonce, origin, phase)` sets `consumed = true` after validation.
+
+---
+
+## Timelocked Upgrades
+
+### `get_pending_upgrade() → Option<(BytesN<32>, u64)>`
+
+**Storage key:** `DataKey::PendingUpgrade` (instance storage)
+**Signature:** `pub fn get_pending_upgrade(env: Env) -> Option<(BytesN<32>, u64)>`
+
+Returns the current pending upgrade proposal, or `None` if no proposal is pending.
+
+**Requires initialization:** No
+**Default when absent:** `None`
+
+**Return value:** `Option<(BytesN<32>, u64)>` where the tuple is:
+- `BytesN<32>` — proposed new contract WASM hash.
+- `u64` — earliest ledger timestamp `eta` at which `execute_upgrade` may run.
+
+**Timelock and execution window constants:**
+- `UPGRADE_TIMELOCK_SECS = 172_800` (48 hours). `propose_upgrade(new_wasm_hash)` sets `eta = now + UPGRADE_TIMELOCK_SECS`.
+- `UPGRADE_EXECUTION_WINDOW_SECS = 604_800` (7 days). `execute_upgrade` requires `now >= eta` (else `EscrowError::UpgradeTimelockActive`) and `now <= eta + UPGRADE_EXECUTION_WINDOW_SECS` (else `EscrowError::UpgradeProposalExpired`).
+- After the execution window, the proposal is expired and must be re-proposed.
+
+**Related mutating entrypoints:**
+- `propose_upgrade(new_wasm_hash)` stores `(new_wasm_hash, eta)` in `DataKey::PendingUpgrade` and replaces any earlier proposal.
+- `cancel_upgrade()` removes `DataKey::PendingUpgrade`.
+- `execute_upgrade()` removes `DataKey::PendingUpgrade` before calling `update_current_contract_wasm`.
+
+---
+
+## Storage, Schema & Yield Config
+
+### `get_storage_limit() → u32`
+
+**Storage key:** `DataKey::StorageLimit`
+**Signature:** `pub fn get_storage_limit(env: Env) -> u32`
+
+Returns the admin-configured storage TTL extension horizon in ledgers.
+
+**Requires initialization:** No
+**Default when absent:** `INSTANCE_TTL_MIN_EXTENSION_LEDGERS` = `60 * 60` (`3600`) ledgers
+
+**Return value:**
+- `u32` storage TTL extension horizon in ledgers.
+- Falls back to `INSTANCE_TTL_MIN_EXTENSION_LEDGERS` when `DataKey::StorageLimit` is unset.
+
+**Related mutating entrypoint:** `set_storage_limit(limit)` requires the current admin signature, checks that `limit` is in `MIN_STORAGE_LIMIT_LEDGERS` (`1`) through `MAX_STORAGE_LIMIT_LEDGERS` (`31_536_000`) inclusive, stores it under `DataKey::StorageLimit`, and returns the new limit. Out-of-range values fail with `EscrowError::StorageLimitOutOfRange`.
+
+---
+
+### `get_collateral_version() → u32`
+
+**Storage key:** `DataKey::Version` (read through `get_version`)
+**Signature:** `pub fn get_collateral_version(env: Env) -> u32`
+
+Returns the schema version associated with collateral metadata. Delegates to `Self::get_version(env)`, so it always equals `get_version()`.
+
+**Requires initialization:** No
+**Default when absent:** `0` (before `init`)
+
+**Return value:**
+- `u32` schema version; matches `get_version()`.
+
+**Related mutating entrypoint:** No dedicated mutator. `init` writes `DataKey::Version`; this view mirrors `get_version`.
+
+---
+
+### `get_yield_tier_config() → YieldTierConfig`
+
+**Storage keys:** `DataKey::Escrow` (for `yield_bps`), `DataKey::YieldTierTable`
+**Signature:** `pub fn get_yield_tier_config(env: Env) -> YieldTierConfig`
+
+Returns the combined base yield and yield-tier table in a single read.
+
+**Requires initialization:** No
+**Default when absent:** `YieldTierConfig { base_yield_bps: 0, tiers: [] }` before `init`
+
+**Return value (`YieldTierConfig` fields):**
+
+| Field | Type | Description |
+|---|---|---|
+| `base_yield_bps` | `i64` | Escrow base annual yield in basis points. `0` before `init`. |
+| `tiers` | `Vec<YieldTier>` | Configured yield-tier ladder. Empty before `init` or when no tiers were configured. |
+
+After `init`, `base_yield_bps` matches `InvoiceEscrow::yield_bps` and `tiers` matches `get_yield_tiers()`.
+
+**Related mutating entrypoint:** No post-init mutator. `init` writes the base yield and the immutable tier table.
 
 ---
 

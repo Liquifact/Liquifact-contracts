@@ -1069,6 +1069,22 @@ fn test_get_returns_none_before_record() {
     let (client, admin, sme) = setup(&env);
     default_init(&client, &env, &admin, &sme);
     assert!(client.get_sme_collateral_commitment().is_none());
+    // get_callback -> None
+    assert!(client.get_callback(&1).is_none());
+    // get_callback_nonce -> 0
+    assert_eq!(client.get_callback_nonce(), 0);
+    // is_callback_consumed -> false
+    assert!(!client.is_callback_consumed(&1));
+    // get_pending_upgrade -> None
+    assert!(client.get_pending_upgrade().is_none());
+    // get_storage_limit -> INSTANCE_TTL_MIN_EXTENSION_LEDGERS (3600)
+    assert_eq!(client.get_storage_limit(), 3600);
+    // get_collateral_version -> 0 (mirrors get_version)
+    assert_eq!(client.get_collateral_version(), 0);
+    // get_yield_tier_config -> base 0, empty tiers
+    let tier_config = client.get_yield_tier_config();
+    assert_eq!(tier_config.base_yield_bps, 0);
+    assert_eq!(tier_config.tiers.len(), 0);
 }
 
 // ---------------------------------------------------------------------------
