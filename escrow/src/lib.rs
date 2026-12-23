@@ -1164,7 +1164,6 @@ pub(crate) fn ensure(env: &Env, condition: bool, error: EscrowError) {
 /// snapshot and the schema-version marker so a partially failed first initialization
 /// cannot be overwritten. `init` must call this before any authorization, validation,
 /// storage write, or event emission.
-#[allow(dead_code)]
 #[inline(always)]
 pub(crate) fn ensure_not_initialized(env: &Env) {
     ensure(
@@ -3629,6 +3628,7 @@ impl LiquifactEscrow {
         allowlist_active: Option<bool>,
         protocol_fee_bps: Option<i64>,
     ) -> InvoiceEscrow {
+        ensure_not_initialized(&env);
         admin.require_auth();
 
         // -- Role separation (issue #1547) --
@@ -3666,12 +3666,6 @@ impl LiquifactEscrow {
             (0..=10_000).contains(&protocol_fee_bps),
             EscrowError::ProtocolFeeBpsOutOfRange,
         );
-        ensure(
-            &env,
-            !env.storage().instance().has(&DataKey::Escrow),
-            EscrowError::EscrowAlreadyInitialized,
-        );
-
         Self::validate_yield_tiers_table(&env, &yield_tiers, yield_bps);
 
         let max_horizon = maturity_max_horizon.unwrap_or(DEFAULT_MATURITY_MAX_HORIZON_SECS);
