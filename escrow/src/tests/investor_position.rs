@@ -523,3 +523,74 @@ fn positions_batch_matches_individual_position_calls() {
         assert_eq!(batch_pos.claimable_payout, individual_pos.claimable_payout);
     }
 }
+
+/// Frozen investor receives 0 from both get_claimable_payout and get_investor_position,
+/// and the original claimable payout returns once unfrozen.
+#[test]
+fn claimable_payout_zero_when_investor_frozen_and_restored_on_unfreeze() {
+    let env = Env::default();
+    let target = 40_000i128;
+    let yield_bps: i64 = 500;
+    let coupon = target * yield_bps as i128 / 10_000;
+
+    let (client, escrow_id, _token_id, sac_admin, ..) =
+        deploy_real(&env, target, yield_bps, "POS_FREEZE");
+
+    let investor = Address::generate(&env);
+    sac_admin.mint(&investor, &target);
+    client.fund(&investor, &target);
+    sac_admin.mint(&escrow_id, &coupon);
+    client.settle();
+
+    let expected = client.get_claimable_payout(&investor);
+    assert!(expected > 0);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, expected);
+
+    // Freeze investor -> both views return 0
+    client.set_investor_frozen(&investor, &true, &7u32);
+    assert_eq!(client.get_claimable_payout(&investor), 0);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, 0);
+
+    // Unfreeze -> original claimable amount returns
+    client.set_investor_frozen(&investor, &false, &0u32);
+    assert_eq!(client.get_claimable_payout(&investor), expected);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, expected);
+}
+
+/// Operational pause covering claims yields 0 from get_claimable_payout and
+/// get_investor_position, while non-claim pauses leave it intact and unpausing restores it.
+#[test]
+fn claimable_payout_zero_when_claims_paused_and_restored_on_unpause() {
+    let env = Env::default();
+    let target = 40_000i128;
+    let yield_bps: i64 = 500;
+    let coupon = target * yield_bps as i128 / 10_000;
+
+    let (client, escrow_id, _token_id, sac_admin, ..) =
+        deploy_real(&env, target, yield_bps, "POS_PAUSE");
+
+    let investor = Address::generate(&env);
+    sac_admin.mint(&investor, &target);
+    client.fund(&investor, &target);
+    sac_admin.mint(&escrow_id, &coupon);
+    client.settle();
+
+    let expected = client.get_claimable_payout(&investor);
+    assert!(expected > 0);
+
+    // Funding-only pause does not block claims
+    client.set_paused(&true, &crate::PauseScope::Funding, &crate::PauseReason::Incident);
+    assert_eq!(client.get_claimable_payout(&investor), expected);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, expected);
+    client.set_paused(&false, &crate::PauseScope::Funding, &crate::PauseReason::Incident);
+
+    // Pause covering claims (All) -> both views return 0
+    client.set_paused(&true, &crate::PauseScope::All, &crate::PauseReason::Incident);
+    assert_eq!(client.get_claimable_payout(&investor), 0);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, 0);
+
+    // Unpause -> original claimable amount returns
+    client.set_paused(&false, &crate::PauseScope::All, &crate::PauseReason::Incident);
+    assert_eq!(client.get_claimable_payout(&investor), expected);
+    assert_eq!(client.get_investor_position(&investor).claimable_payout, expected);
+}

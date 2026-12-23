@@ -13,7 +13,9 @@
 //! off-chain verifiers can confirm the on-chain anchor matches their document set.
 
 use super::*;
-use crate::{MAX_ATTESTATION_APPEND_BATCH, MAX_ATTESTATION_REVOKE_BATCH};
+use crate::{
+    DEFAULT_ATTESTATION_LIMIT, MAX_ATTESTATION_APPEND_BATCH, MAX_ATTESTATION_REVOKE_BATCH,
+};
 use soroban_sdk::{symbol_short, testutils::Events, BytesN, Error, InvokeError};
 use std::fmt::Debug;
 
@@ -49,14 +51,12 @@ fn setup_with_init(env: &Env) -> (LiquifactEscrowClient<'_>, Address) {
 }
 
 fn attestation_log_stats(client: &LiquifactEscrowClient<'_>) -> (u32, u32) {
-    let used = client.get_attestation_append_log().len();
-    (used, MAX_ATTESTATION_APPEND_ENTRIES.saturating_sub(used))
+    client.get_attestation_log_stats()
 }
 
 /// The number of free attestation append-log slots remaining.
 fn remaining_attestation_slots(client: &LiquifactEscrowClient<'_>) -> u32 {
-    let used = client.get_attestation_append_log().len();
-    MAX_ATTESTATION_APPEND_ENTRIES.saturating_sub(used)
+    client.get_attestation_log_stats().1
 }
 
 // ---------------------------------------------------------------------------
@@ -158,6 +158,29 @@ fn test_attestation_log_stats_empty_before_first_append() {
     let (used, remaining) = attestation_log_stats(&client);
     assert_eq!(used, 0);
     assert_eq!(remaining, MAX_ATTESTATION_APPEND_ENTRIES);
+}
+
+/// The view is safe before init and uses the default configured limit.
+#[test]
+fn test_attestation_log_stats_before_init_uses_default_limit() {
+    let env = Env::default();
+    let contract_id = env.register(LiquifactEscrow, ());
+    let client = LiquifactEscrowClient::new(&env, &contract_id);
+    assert_eq!(
+        client.get_attestation_log_stats(),
+        (0, DEFAULT_ATTESTATION_LIMIT)
+    );
+}
+
+/// Lowering the configured limit changes the reported remaining capacity.
+#[test]
+fn test_attestation_log_stats_uses_lowered_limit() {
+    let env = Env::default();
+    let (client, _) = setup_with_init(&env);
+    client.set_attestation_limit(&5);
+    client.append_attestation_digest(&digest(&env, 0));
+    client.append_attestation_digest(&digest(&env, 1));
+    assert_eq!(attestation_log_stats(&client), (2, 3));
 }
 
 /// The stats view tracks partially filled logs without reading the full vector contents.

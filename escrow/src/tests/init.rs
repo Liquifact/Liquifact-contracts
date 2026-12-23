@@ -192,6 +192,81 @@ fn test_reinit_same_parameters_rejected() {
 }
 
 #[test]
+fn test_reinit_with_invalid_arguments_rejected_without_event() {
+    use soroban_sdk::testutils::Events as _;
+
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    default_init(&client, &env, &admin, &sme);
+    let token = client.get_funding_token();
+    let treasury = client.get_treasury();
+    let events_before = env.events().all();
+
+    assert_contract_error(
+        client.try_init(
+            &admin,
+            &soroban_sdk::String::from_str(&env, "INV001"),
+            &sme,
+            &0i128,
+            &800i64,
+            &1000u64,
+            &token,
+            &None,
+            &treasury,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None::<i64>,
+        ),
+        EscrowError::EscrowAlreadyInitialized,
+    );
+    assert_eq!(env.events().all(), events_before);
+}
+
+#[test]
+fn test_init_rejects_version_only_state() {
+    let env = Env::default();
+    let (client, admin, sme) = setup(&env);
+    let token = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::Version, &crate::SCHEMA_VERSION);
+        assert!(!env.storage().instance().has(&DataKey::Escrow));
+    });
+
+    assert_contract_error(
+        client.try_init(
+            &admin,
+            &soroban_sdk::String::from_str(&env, "INV001"),
+            &sme,
+            &0i128,
+            &800i64,
+            &1000u64,
+            &token,
+            &None,
+            &treasury,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None,
+            &None::<i64>,
+        ),
+        EscrowError::EscrowAlreadyInitialized,
+    );
+}
+
+#[test]
 fn test_reinit_different_admin_rejected() {
     use soroban_sdk::testutils::Events as _;
 

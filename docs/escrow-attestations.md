@@ -139,8 +139,9 @@ requests `limit == MAX_ATTESTATION_READ_PAGE + 1` receives an error, not a trunc
 ### `get_attestation_log_stats() -> (u32, u32)`
 
 Pure read view. No validation boundaries beyond the implicit invariant
-`used + remaining == MAX_ATTESTATION_APPEND_ENTRIES`. `remaining` is `0` when the log is
-full; the next append will fail with `AttestationAppendLogCapacityReached` (51).
+`used + remaining == get_attestation_limit()`. Before initialization, the configured limit is
+the default `MAX_ATTESTATION_APPEND_ENTRIES` (32). `remaining` is `0` when the configured limit
+is reached; the next append will fail with `AttestationAppendLogCapacityReached` (51).
 
 ### Cross-cutting invariants
 
@@ -212,8 +213,8 @@ the event stream.
 
 Returns the current append-log usage and remaining capacity as `(used, remaining)`.
 This is a pure read view for integrators that want to warn before the log fills. The returned
-values satisfy `used + remaining == MAX_ATTESTATION_APPEND_ENTRIES`, and `remaining` drops to
-`0` once the log is full and the next append would fail with
+values satisfy `used + remaining == get_attestation_limit()`, and `remaining` drops to
+`0` once the configured limit is reached and the next append would fail with
 `AttestationAppendLogCapacityReached`.
 
 ### `get_revoked_attestation_digests(start: u32, limit: u32)`
@@ -725,10 +726,10 @@ Attestation behavior is covered in [`escrow/src/tests/attestations.rs`](../escro
 
 | Test | What it proves |
 |---|---|
-| `test_stats_empty_log` | `(0, MAX)` on a fresh instance |
-| `test_stats_partial_log` | `(used, MAX - used)` after partial fill |
-| `test_stats_full_log` | `(MAX, 0)` when the log is full |
-| `test_stats_invariant_used_plus_remaining` | `used + remaining == MAX_ATTESTATION_APPEND_ENTRIES` at every fill level |
+| `test_attestation_log_stats_empty_before_first_append` | `(0, DEFAULT_ATTESTATION_LIMIT)` on a fresh instance |
+| `test_attestation_log_stats_uses_lowered_limit` | Limit `5` and two appends return `(2, 3)` |
+| `test_attestation_log_stats_full_and_after_capacity_error` | `(limit, 0)` when the log is full |
+| `test_attestation_log_stats_tracks_partial_fill` | `used + remaining == get_attestation_limit()` at a partial fill |
 
 ### Cross-cutting regression tests
 
