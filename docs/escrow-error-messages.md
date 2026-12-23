@@ -66,6 +66,12 @@ contract specification only for compatibility and is deprecated; fee-schedule en
 the `EscrowError` codes above. Scheduled fees are not used by `withdraw`, which continues to use
 `ProtocolFeeBps`.
 
+## Yield Calculation Errors
+
+| Error Name | Code | Description |
+|---|---:|---|
+| `PrincipalNegative` | 319 | `calculate_principal_plus_yield` received a negative principal. |
+
 ## Initialization Errors
 
 Codes raised by `init` (and the shared validators it calls) before any state is written.

@@ -264,6 +264,7 @@ escrow_error_table! {
     FundingNotExpired = 318,
     CallbackExpired = 319,
     CallbackNonceOverflow = 320,
+    PrincipalNegative = 319,
     AttestationAppendBatchEmpty = 313,
     AttestationAppendBatchTooLarge = 314,
     CollateralLimitExceeded = 319,

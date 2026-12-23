@@ -149,7 +149,7 @@ The `migrate` function panics for all current `from_version` values below `SCHEM
 
 ### 6.9 Token Economics — Out of Scope
 
-Yield coupon calculation, off-chain interest accrual, and pro-rata rounding are entirely off-chain concerns. The contract stores `yield_bps` and the snapshot but performs no token arithmetic beyond the `calculate_principal_plus_yield` helper (pure integer, no custody).
+The contract stores `yield_bps` and performs checked integer arithmetic for settlement-pool and investor pro-rata calculations. The standalone `calculate_principal_plus_yield(env, principal, yield_bps)` helper (checked integer math, no custody) calculates a single principal plus its base-yield coupon; investor claims continue to use the settlement-pool pro-rata calculation, including per-investor tiered yields.
 
 ---
 

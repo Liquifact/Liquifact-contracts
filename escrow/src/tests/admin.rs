@@ -3019,6 +3019,7 @@ fn test_error_code_uniqueness() {
         EscrowError::FloorLowerNotOpen as u32,
         EscrowError::NewFloorNotLower as u32,
         EscrowError::NewFloorNotPositive as u32,
+        EscrowError::PrincipalNegative as u32,
     ];
     for code in codes.iter() {
         assert!(

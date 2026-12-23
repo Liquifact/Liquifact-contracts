@@ -53,7 +53,7 @@ assert_eq!(client.get_escrow().status, 1); // funded
 
 ## Deterministic Yield Calculation
 
-The contract provides a dedicated helper function `calculate_principal_plus_yield(principal, yield_bps)` for computing payout amounts:
+The contract provides a dedicated helper function `calculate_principal_plus_yield(env, principal, yield_bps)` for computing principal plus a base-yield coupon:
 
 - **Formula**: `payout = principal + (principal × yield_bps) / 10_000`
 - **Rounding**: Integer division truncates toward zero (floor for positive values), conservative for the contract
@@ -64,10 +64,19 @@ The contract provides a dedicated helper function `calculate_principal_plus_yiel
 ### Usage Example
 
 ```rust
-// 10,000 at 800 bps (8%) = 10,800
-let payout = calculate_principal_plus_yield(10_000i128, 800i64);
-assert_eq!(payout, 10_800i128);
+use liquifact_escrow::calculate_principal_plus_yield;
+use soroban_sdk::Env;
+
+fn example(env: &Env) {
+    // 10,000 at 800 bps (8%) = 10,800
+    let payout = calculate_principal_plus_yield(env, 10_000i128, 800i64);
+    assert_eq!(payout, 10_800i128);
+}
 ```
+
+The helper takes the current `Env` so validation failures and arithmetic overflow can be
+reported as typed contract errors. It is a standalone utility; investor claims continue to use
+the settlement-pool pro-rata calculation, including per-investor tiered yields.
 
 ### Security Properties
 
