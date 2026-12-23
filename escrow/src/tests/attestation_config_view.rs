@@ -181,9 +181,10 @@ fn test_config_matches_individual_state() {
 
     let admin = init_escrow(&env, &client);
 
-    let hash = BytesN::from_array(&env, &[0x99u8; 32]);
-    client.bind_primary_attestation_hash(&hash);
-    client.append_attestation_digest(&hash);
+    let primary_hash = BytesN::from_array(&env, &[0x99u8; 32]);
+    let log_hash = BytesN::from_array(&env, &[0x9au8; 32]);
+    client.bind_primary_attestation_hash(&primary_hash);
+    client.append_attestation_digest(&log_hash);
 
     let config = client.get_attestation_config();
 
@@ -245,9 +246,10 @@ fn test_config_struct_shape() {
 
     let admin = init_escrow(&env, &client);
 
-    let hash = BytesN::from_array(&env, &[0x11u8; 32]);
-    client.bind_primary_attestation_hash(&hash);
-    client.append_attestation_digest(&hash);
+    let primary_hash = BytesN::from_array(&env, &[0x11u8; 32]);
+    let log_hash = BytesN::from_array(&env, &[0x12u8; 32]);
+    client.bind_primary_attestation_hash(&primary_hash);
+    client.append_attestation_digest(&log_hash);
 
     let AttestationConfig {
         max_append_entries,

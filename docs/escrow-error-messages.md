@@ -44,7 +44,9 @@ Codes raised by cross-contract callback entrypoints (`register_callback`, `execu
 | `CallbackWrongPhase` | 242 | Callback executed with a lifecycle phase different from the expected phase. |
 | `CallbackReplayed` | 243 | Callback execution attempted on an already-consumed callback context (replay attempt). |
 | `CallbackAfterCancellation` | 244 | Callback registration or execution attempted on a cancelled escrow (`status == 4`). |
-| `CallbackNotFound` | 245 | Callback execution attempted with a nonce that has no registered context in storage. |
+| `CallbackNotFound` | 245 | Callback execution or cancellation attempted with an absent or cancelled context. |
+| `CallbackExpired` | 319 | Callback execution at or after its 24-hour timestamp lifetime, or with a future creation timestamp. |
+| `CallbackNonceOverflow` | 320 | Callback registration would increment a nonce already at `u64::MAX`; no context is created. |
 
 ## Fee-Schedule Errors
 
@@ -162,6 +164,9 @@ Codes raised by the SME collateral commitment entrypoints.
 | `CollateralAssetChangeAfterFunding` | 305 | A collateral record tried to change the asset after funding began. |
 | `CollateralDecreaseAfterFunding` | 306 | A collateral record tried to decrease the amount after funding began. |
 | `CollateralBatchMixedAssets` | 307 | `batch_record_collateral` entries reference different assets. |
+| `CollateralLimitExceeded` | 319 | `record_sme_collateral_commitment` or `batch_record_collateral` received an amount above the configured collateral limit. |
+| `CollateralLimitNotPositive` | 320 | `set_collateral_limit` received a limit `<= 0`. |
+| `CollateralLimitExceedsMax` | 321 | `set_collateral_limit` received a limit above `MAX_INVOICE_AMOUNT`. |
 
 ## Allowlist & Investor Batch Errors
 
@@ -196,6 +201,8 @@ Codes raised by `fund`, `fund_with_commitment`, `fund_with_reference`, `fund_bat
 | `CommitmentLockExceedsMaturity` | 111 | `now + committed_lock_secs` would fall after the escrow maturity. |
 | `FundingDeadlinePassed` | 164 | The funding deadline has passed: `fund` after the deadline, `init` with a deadline not in the future, or `extend_funding_deadline` after the current deadline. |
 | `ContributionReadBatchTooLarge` | 203 | `get_contributions` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
+| `ClaimStatusReadBatchTooLarge` | 281 | `get_investor_claim_statuses` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
+| `ClaimStatusReadBatchTooLarge` | 319 | `get_investor_claim_statuses` exceeded `MAX_INVESTOR_READ_BATCH` (50). |
 | `PausedBlocksFunding` | 210 | The operational pause (funding scope) is active when funding or calling `partial_settle`. |
 | `FundedAmountExceedsSafeEnvelope` | 268 | The resulting `funded_amount` would exceed `MAX_INVOICE_AMOUNT`. |
 | `YieldWeightOverflow` | 283 | Checked arithmetic on the yield-weighted principal overflowed or went negative (`fund`, `unfund`, settlement pool aggregation). |
@@ -330,6 +337,8 @@ Codes raised by `unfund`.
 | `LegalHoldClearDelayOverflow` | 152 | `request_clear_legal_hold` overflowed computing the clear ready-at timestamp. |
 | `LegalHoldNotActive` | 299 | `request_clear_legal_hold` or `clear_legal_hold_after_delay` called with no active legal hold. |
 | `LegalHoldAlreadyActive` | 300 | `set_legal_hold(true)` called while a legal hold is already active. |
+| `LegalHoldClearPending` | 319 | `set_legal_hold_clear_delay` called while a clear request is pending (`get_legal_hold_clearable_at` is `Some`). Cancel the pending request via `cancel_clear_legal_hold` first. |
+| `LegalHoldClearDelayOutOfRange` | 320 | `set_legal_hold_clear_delay` received a delay above `MAX_LEGAL_HOLD_CLEAR_DELAY_SECS` (30 days / 2,592,000 seconds). |
 
 ## Beneficiary Rotation Errors
 
@@ -403,3 +412,23 @@ Codes raised by `repay`.
 Codes 36–41 (SEP-41 transfer-wrapper guards, also raised by `withdraw` and
 `claim_investor_payout`) are listed above; their guard semantics are documented in
 [`docs/escrow-token-safety.md`](escrow-token-safety.md).
+
+### Callback storage and expiry
+
+Callback contexts use persistent storage with the ledger TTL returned by
+`get_storage_limit`; only the monotonic callback nonce stays in instance storage.
+The independent execution lifetime is `CALLBACK_TTL_SECS` (86,400 seconds): execution
+is allowed before, but not at, `created_at + CALLBACK_TTL_SECS`. Reading or restoring
+an entry does not reset its timestamp lifetime. Archival/restoration follows normal
+Soroban persistent-storage rules; storage TTL is measured in ledgers, not seconds.
+
+Consumed contexts retain their replay flag in persistent storage without renewing
+their TTL on execution. Admins may `cancel_callback(nonce)` for pending or expired
+contexts, even after escrow cancellation; this removes the entry and emits
+`CallbackCancelledEvent` (`cb_cancel`). Consumed records cannot be cancelled.
+Cancellation never decrements or reuses the nonce.
+
+Legacy instance contexts are moved to persistent storage on access, preserving
+origin, phase, nonce, creation time and replay status. This lazy migration avoids
+an unbounded scan; untouched legacy entries remain until individually accessed or
+cancelled. No stored struct layout changes are required.

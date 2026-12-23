@@ -196,14 +196,16 @@ liquifact-contracts/
 | `fund_with_commitment` | Investor | First deposit with optional lock period (atomically pulling the funding token); selects tiered yield. |
 | `fund_batch` | Investor | Batch-record up to `MAX_FUND_BATCH` investor contributions in a single call. Rejects the entire batch atomically on any duplicate investor address (`FundingBatchDuplicateInvestor`, code 84), non-positive amount, or other per-entry invariant violation. |
 | `settle` | SME | Mark a funded escrow as settled (SME auth required; maturity enforced). |
-| `partial_settle` | SME | SME marks a portion of the escrow as settled before full settlement. |
+| `settle_batch` | Any (each target SME must authorize) | Settle up to `MAX_SETTLE_BATCH` escrows in one call, returning one per-entry result code (`0` = settled) without reverting the whole batch on ineligible targets. |
+| `partial_settle` | SME / Admin | SME or Admin closes funding early on an open escrow (status 0 → 1) before full settlement. |
 | `withdraw` | SME | SME pulls funded liquidity (accounting record). |
 | `cancel_funding` | Admin | Admin cancels an open escrow (transitions status 0 → 4). |
+| `expire_funding` | Any (permissionless) | Permissionlessly cancel an open escrow once its funding deadline has passed (status 0 → 4); legal hold blocks, pause does not. |
 | `refund` | Investor | Investor pulls contributed liquidity from a cancelled escrow. Increments `DistributedPrincipal` liability. |
 | `refund_batch` | Any | Push up to 50 cancelled refunds to investors themselves without their signatures; skip ineligible entries, reject duplicates, and return `(count, total)`. |
 | `extend_funding_deadline` | Admin | Extend-only push of the funding deadline while the escrow is open. |
 | `claim_investor_payout` | Investor | Investor records a payout claim after settlement. |
-| `claim_payouts_batch` | Investor / Any | Batch-record payout claims for up to `MAX_CLAIM_BATCH` investors in one transaction. |
+| `push_investor_payouts` | Any (permissionless) | Push settled payouts to up to `MAX_CLAIM_PUSH_BATCH` investors; skip ineligible entries, reject duplicates, and return `(paid_count, total_paid)`. |
 | `sweep_terminal_dust` | Treasury | Treasury sweeps rounding residue from a terminal escrow. |
 | `migrate` | Admin | Schema version gate — **typed errors on all paths** in the current release (codes 90–92). |
 | `set_legal_hold` | Admin | Admin activates/clears compliance hold. |
@@ -229,7 +231,6 @@ liquifact-contracts/
 | `get_escrow` | — | Read current escrow state. |
 | `get_version` | — | Read stored `DataKey::Version`. |
 | `get_collateral_version` | — | Read the collateral subsystem's schema version (`DataKey::Version`). Returns `0` before `init`. Consistent with `get_version`; named separately for integrators scoped to the collateral API. |
-| `get_pauser_version` | — | Read the pauser subsystem's schema version (`DataKey::Version`). Returns `0` before `init`. Consistent with `get_version`; named separately for integrators scoped to the pauser API. |
 | `get_remaining_investor_slots` | — | Read remaining unique investor capacity before reaching the cap. |
 | `get_settlement_config` | — | Read-only bundled view of settlement configuration: `settlement_limit`, `yield_bps`, `protocol_fee_bps`, and `maturity`. Returns sensible defaults (`DEFAULT_SETTLEMENT_LIMIT`, `0`, `0`, `0`) before `init`. |
 | `get_reconciliation` | — | Read solvency position: live token balance, outstanding liability, and surplus/deficit. See [`docs/escrow-read-api.md`](docs/escrow-read-api.md). |

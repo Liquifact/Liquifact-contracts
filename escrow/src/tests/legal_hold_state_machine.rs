@@ -14,7 +14,7 @@ fn setup_hold_client(env: &Env) -> (LiquifactEscrowClient<'_>, Address) {
     let (token, treasury) = free_addresses(env);
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(env, "LH-SM"),
+        &soroban_sdk::String::from_str(env, "LH_SM"),
         &sme,
         &100_000_000i128,
         &800i64,
@@ -45,7 +45,7 @@ fn setup_hold_client_with_delay(
     let (token, treasury) = free_addresses(env);
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(env, "LH-DELAY"),
+        &soroban_sdk::String::from_str(env, "LH_DELAY"),
         &sme,
         &100_000_000i128,
         &800i64,

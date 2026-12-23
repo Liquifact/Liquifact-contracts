@@ -139,12 +139,12 @@ fn typed_error_codes_cover_allowlist_attestation_and_dust_guards() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn escrow_error_discriminants_match_canonical_table() {
     const TABLE: &[(EscrowError, u32)] = &[
         (EscrowError::AmountMustBePositive, 1),
         (EscrowError::YieldBpsOutOfRange, 2),
         (EscrowError::EscrowAlreadyInitialized, 3),
+        (EscrowError::AmountExceedsMax, 14),
         (EscrowError::InvoiceIdInvalidLength, 4),
         (EscrowError::InvoiceIdInvalidCharset, 5),
         (EscrowError::MinContributionNotPositive, 6),
@@ -155,7 +155,6 @@ fn escrow_error_discriminants_match_canonical_table() {
         (EscrowError::TierYieldBelowBase, 11),
         (EscrowError::TierLockNotIncreasing, 12),
         (EscrowError::TierYieldNotNonDecreasing, 13),
-        (EscrowError::AmountExceedsMax, 14),
         (EscrowError::PrincipalNegative, 319),
         (EscrowError::EscrowNotInitialized, 20),
         (EscrowError::FundingTokenNotSet, 21),
@@ -175,23 +174,37 @@ fn escrow_error_discriminants_match_canonical_table() {
         (EscrowError::SweepExceedsLiabilityFloor, 42),
         (EscrowError::PrimaryAttestationAlreadyBound, 50),
         (EscrowError::AttestationAppendLogCapacityReached, 51),
+        (EscrowError::AttestationIndexOutOfRange, 52),
+        (EscrowError::AttestationAlreadyRevoked, 53),
+        (EscrowError::AttestationBatchEmpty, 54),
+        (EscrowError::AttestationBatchTooLarge, 55),
+        (EscrowError::AttestationNotRevoked, 56),
+        (EscrowError::AttestationReadLimitZero, 57),
+        (EscrowError::AttestationReadLimitTooLarge, 58),
         (EscrowError::CollateralAmountNotPositive, 60),
         (EscrowError::CollateralAssetEmpty, 61),
         (EscrowError::CollateralTimestampBackwards, 62),
+        (EscrowError::CollateralBatchEmpty, 63),
+        (EscrowError::CollateralBatchTooLarge, 64),
         (EscrowError::InvestorBatchEmpty, 70),
         (EscrowError::InvestorBatchTooLarge, 71),
+        (EscrowError::FundingBatchEmpty, 82),
+        (EscrowError::FundingBatchTooLarge, 83),
+        (EscrowError::FundingBatchDuplicateInvestor, 84),
+        (EscrowError::ContributionReadBatchTooLarge, 203),
         (EscrowError::TargetNotPositive, 72),
         (EscrowError::TargetUpdateNotOpen, 73),
         (EscrowError::TargetBelowFundedAmount, 74),
         (EscrowError::CapLowerNotOpen, 75),
         (EscrowError::NoInvestorCapConfigured, 76),
         (EscrowError::NewCapNotLower, 77),
+        (EscrowError::NewCapNotHigher, 176),
         (EscrowError::NewCapBelowCurrentFunderCount, 78),
         (EscrowError::MaturityUpdateNotOpen, 79),
         (EscrowError::NewAdminSameAsCurrent, 80),
         (EscrowError::PendingAdminUnchanged, 177),
-        (EscrowError::FundingBatchEmpty, 82),
-        (EscrowError::FundingBatchTooLarge, 83),
+        (EscrowError::MaturityUnchanged, 81),
+        (EscrowError::AdminProposalExpired, 85),
         (EscrowError::MigrationVersionMismatch, 90),
         (EscrowError::AlreadyCurrentSchemaVersion, 91),
         (EscrowError::NoMigrationPath, 92),
@@ -221,28 +234,147 @@ fn escrow_error_discriminants_match_canonical_table() {
         (EscrowError::CancelFundingNotOpen, 141),
         (EscrowError::RefundNotCancelled, 142),
         (EscrowError::NoContributionToRefund, 143),
+        (EscrowError::RefundBatchEmpty, 144),
+        (EscrowError::RefundBatchTooLarge, 145),
         (EscrowError::LegalHoldClearRequestMissing, 150),
         (EscrowError::LegalHoldClearNotReady, 151),
         (EscrowError::LegalHoldClearDelayOverflow, 152),
+        (EscrowError::FundingDeadlinePassed, 164),
         (EscrowError::LegalHoldBlocksBeneficiaryRotation, 160),
         (EscrowError::RotationNotOpen, 161),
         (EscrowError::NewSmeSameAsCurrent, 162),
-        (EscrowError::FundingDeadlinePassed, 164),
         (EscrowError::NoPendingAdmin, 172),
+        (EscrowError::InsufficientContractBalance, 165),
+        (EscrowError::MaturityInPast, 166),
+        (EscrowError::MaturityExceedsMaxHorizon, 167),
+        (EscrowError::NoCollateralToClear, 169),
+        (EscrowError::PayoutZero, 170),
+        (EscrowError::FundingDeadlineUpdateNotOpen, 171),
+        (EscrowError::FundingDeadlineNotExtended, 206),
+        (EscrowError::FundingDeadlineBeyondMaturity, 204),
+        (EscrowError::FundingDeadlineNotSet, 205),
         (EscrowError::FloorLowerNotOpen, 173),
         (EscrowError::NewFloorNotLower, 174),
         (EscrowError::NewFloorNotPositive, 175),
+        (EscrowError::PartialSettleUnauthorizedCaller, 200),
+        (EscrowError::LegalHoldBlocksPartialSettle, 201),
+        (EscrowError::PartialSettleNotOpen, 202),
+        (EscrowError::MaxPerInvestorCapNotConfigured, 24),
+        (EscrowError::MaxPerInvestorCapNotRaised, 25),
+        (EscrowError::HorizonNotRaised, 214),
+        (EscrowError::PausedBlocksFunding, 210),
+        (EscrowError::PausedBlocksSettlement, 211),
+        (EscrowError::PausedBlocksWithdrawal, 212),
+        (EscrowError::PausedBlocksInvestorClaims, 213),
+        (EscrowError::ProtocolFeeBpsOutOfRange, 215),
+        (EscrowError::WithdrawFeeArithmeticOverflow, 216),
+        (EscrowError::WithdrawNetArithmeticUnderflow, 217),
+        (EscrowError::FundingDeadlineAtOrAfterMaturity, 218),
+        (EscrowError::SettlementBatchEmpty, 223),
+        (EscrowError::SettlementBatchTooLarge, 224),
+        (EscrowError::UnfundEscrowNotOpen, 220),
+        (EscrowError::OverWithdrawal, 221),
+        (EscrowError::UnfundLegalHoldActive, 222),
+        (EscrowError::PauseMaxDurationOutOfRange, 230),
+        (EscrowError::PauseToggleLimitOutOfRange, 231),
+        (EscrowError::PauseToggleWindowOutOfRange, 225),
+        (EscrowError::PauseRateLimitInvalidCombination, 226),
+        (EscrowError::PauseToggleRateLimitExceeded, 227),
+        (EscrowError::YieldBpsUpdateNotOpen, 228),
+        (EscrowError::YieldBpsUnchanged, 229),
+        (EscrowError::StorageLimitNotPositive, 232),
+        (EscrowError::StorageLimitOutOfRange, 233),
+        (EscrowError::BumpTtlBatchEmpty, 234),
+        (EscrowError::BumpTtlBatchTooLarge, 235),
+        (EscrowError::EscrowAlreadySettled, 236),
+        (EscrowError::CallbackWrongOrigin, 240),
+        (EscrowError::CallbackWrongNonce, 241),
+        (EscrowError::CallbackWrongPhase, 242),
+        (EscrowError::CallbackReplayed, 243),
+        (EscrowError::CallbackAfterCancellation, 244),
+        (EscrowError::CallbackNotFound, 245),
+        (EscrowError::PauseScopeMismatch, 246),
+        (EscrowError::RegistryImmutableAfterFunding, 247),
+        (EscrowError::BeneficiaryImmutableAfterFunding, 248),
+        (EscrowError::AdminRecoveryNotExpired, 249),
+        (EscrowError::AttestationRequirementNotOpen, 250),
+        (EscrowError::AttestationRequiredForWithdraw, 251),
+        (EscrowError::FundingDeadlineExtensionLimitReached, 252),
+        (EscrowError::FundingDeadlineExtensionTooLong, 253),
+        (EscrowError::UpgradeTimelockActive, 254),
+        (EscrowError::UpgradeProposalExpired, 255),
+        (EscrowError::NoPendingUpgrade, 256),
+        (EscrowError::LegalHoldBlocksUpgrade, 257),
+        (EscrowError::UpgradeEtaOverflow, 258),
+        (EscrowError::MaturityHorizonOutOfRange, 259),
+        (EscrowError::MaturityHorizonUpdateNotOpen, 260),
+        (EscrowError::MaturityHorizonUnchanged, 261),
+        (EscrowError::MaturityHorizonBelowMaturity, 262),
+        (EscrowError::PartialSettleNothingFunded, 263),
+        (EscrowError::PartialSettleBelowThreshold, 264),
+        (EscrowError::PartialCloseMinBpsOutOfRange, 265),
+        (EscrowError::RefundBatchDuplicateInvestor, 266),
         (EscrowError::TargetExceedsInvoiceAmount, 267),
         (EscrowError::FundedAmountExceedsSafeEnvelope, 268),
+        (EscrowError::NotAttestor, 269),
+        (EscrowError::AttestationDigestDuplicate, 270),
+        (EscrowError::LegalHoldBlocksRepayment, 271),
+        (EscrowError::RepaymentNotOpen, 272),
+        (EscrowError::RepaymentAmountNotPositive, 273),
+        (EscrowError::RepaymentExceedsOutstanding, 274),
+        (EscrowError::SettlementPoolUnderfunded, 275),
+        (EscrowError::PauseAlreadyActive, 276),
+        (EscrowError::PauseCooldownActive, 277),
+        (EscrowError::PauseCooldownOutOfRange, 278),
+        (EscrowError::PauserRoleConflict, 279),
+        (EscrowError::NotPauser, 280),
+        (EscrowError::AllowlistExpiryInPast, 281),
+        (EscrowError::InvestorAllowlistExpired, 282),
+        (EscrowError::YieldWeightOverflow, 283),
+        (EscrowError::SettlementBatchDuplicate, 284),
+        (EscrowError::SettlementBatchSelfReference, 285),
+        (EscrowError::AdminProposalWindowOutOfRange, 286),
+        (EscrowError::AdminCandidateConflictsWithRole, 287),
+        (EscrowError::AdminProposalExpiryOverflow, 288),
+        (EscrowError::FeeScheduleOutOfBounds, 289),
+        (EscrowError::FeeScheduleActivationInvalid, 290),
+        (EscrowError::FeeSchedulePendingExists, 291),
+        (EscrowError::FeeScheduleNotPending, 292),
+        (EscrowError::ContributionReferenceReused, 293),
+        (EscrowError::InitAddressInvalid, 294),
+        (EscrowError::InitRoleConflict, 295),
+        (EscrowError::InvestorRoleConflict, 296),
+        (EscrowError::InvestorFreezeUnchanged, 297),
+        (EscrowError::InvestorFrozen, 298),
+        (EscrowError::LegalHoldNotActive, 299),
+        (EscrowError::LegalHoldAlreadyActive, 300),
+        (EscrowError::PerformanceFeeBpsOutOfRange, 301),
+        (EscrowError::PerformanceFeeUpdateNotOpen, 302),
+        (EscrowError::CollateralLockedAfterFunding, 303),
+        (EscrowError::LegalHoldBlocksCollateralChange, 304),
+        (EscrowError::CollateralAssetChangeAfterFunding, 305),
+        (EscrowError::CollateralDecreaseAfterFunding, 306),
+        (EscrowError::CollateralBatchMixedAssets, 307),
+        (EscrowError::AllowlistSlotCorrupted, 308),
+        (EscrowError::ClaimPushBatchEmpty, 309),
+        (EscrowError::ClaimPushBatchTooLarge, 310),
+        (EscrowError::ClaimPushBatchDuplicate, 311),
+        (EscrowError::AttestationLimitOutOfRange, 312),
+        (EscrowError::InvestorFreezeBatchDuplicate, 315),
+        (EscrowError::FundingProgressArithmeticOverflow, 316),
+        (EscrowError::ZeroContributionAmount, 317),
+        (EscrowError::AttestationAppendBatchEmpty, 313),
+        (EscrowError::AttestationAppendBatchTooLarge, 314),
+        (EscrowError::FundingNotExpired, 318),
     ];
     assert_eq!(TABLE.len(), 92);
+    assert_eq!(TABLE.len(), 224);
     for (variant, code) in TABLE {
         assert_eq!(*variant as u32, *code, "discriminant drift for code {code}");
     }
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn typed_error_codes_cover_range_boundaries() {
     let env = Env::default();
     env.mock_all_auths();
@@ -369,7 +501,7 @@ fn typed_error_codes_cover_range_boundaries() {
         &None,
         &None,
     &None::<i64>,);
-    let digest = BytesN::from_array(&env, &[1u8; 32]);
+    let digest = BytesN::from_array(&env, &[0xAA; 32]);
     attest_client.bind_primary_attestation_hash(&digest);
     assert_contract_error(
         attest_client.try_bind_primary_attestation_hash(&digest),
@@ -668,7 +800,6 @@ fn typed_error_codes_cover_range_boundaries() {
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn typed_error_codes_cover_legal_hold_clear_delay_overflow() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1070,6 +1201,22 @@ fn test_get_returns_none_before_record() {
     let (client, admin, sme) = setup(&env);
     default_init(&client, &env, &admin, &sme);
     assert!(client.get_sme_collateral_commitment().is_none());
+    // get_callback -> None
+    assert!(client.get_callback(&1).is_none());
+    // get_callback_nonce -> 0
+    assert_eq!(client.get_callback_nonce(), 0);
+    // is_callback_consumed -> false
+    assert!(!client.is_callback_consumed(&1));
+    // get_pending_upgrade -> None
+    assert!(client.get_pending_upgrade().is_none());
+    // get_storage_limit -> INSTANCE_TTL_MIN_EXTENSION_LEDGERS (3600)
+    assert_eq!(client.get_storage_limit(), 3600);
+    // get_collateral_version -> 0 (mirrors get_version)
+    assert_eq!(client.get_collateral_version(), 0);
+    // get_yield_tier_config -> base 0, empty tiers
+    let tier_config = client.get_yield_tier_config();
+    assert_eq!(tier_config.base_yield_bps, 0);
+    assert_eq!(tier_config.tiers.len(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1333,23 +1480,25 @@ fn read_view_has_maturity_lock() {
     assert!(client2.has_maturity_lock());
 }
 
-/// get_funding_close_snapshot returns None until funded, then the captured snapshot.
+/// get_funding_close_snapshot returns None until funded, then the captured snapshot
+/// remains fixed across later settle/withdraw transitions.
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn read_view_funding_close_snapshot_lifecycle() {
     let env = Env::default();
     env.mock_all_auths();
     let (client, admin, sme) = setup(&env);
-    let (funding_token, treasury) = free_addresses(&env);
+    let token = install_stellar_asset_token(&env);
+    let treasury = Address::generate(&env);
+    let investor = Address::generate(&env);
 
     client.init(
         &admin,
         &soroban_sdk::String::from_str(&env, "SNAP_TST"),
         &sme,
         &100,
-        &100,
         &0,
-        &funding_token,
+        &0,
+        &token.id,
         &None,
         &treasury,
         &None,
@@ -1361,16 +1510,61 @@ fn read_view_funding_close_snapshot_lifecycle() {
         &None,
         &None,
     &None::<i64>,); // Before any funding: no snapshot
-    assert!(client.get_funding_close_snapshot().is_none());
+    assert_eq!(client.get_funding_close_snapshot(), None);
 
-    // Fund to target ÔåÆ snapshot created
-    let investor = soroban_sdk::Address::generate(&env);
-    client.fund(&investor, &100);
-    let snap = client.get_funding_close_snapshot();
-    assert!(snap.is_some());
-    let snap = snap.unwrap();
+    // Partial funding: still before funding close, so no snapshot yet.
+    token.stellar.mint(&investor, &100);
+    client.fund(&investor, &40);
+    assert_eq!(client.get_funding_close_snapshot(), None);
+
+    // Crossing the target creates the snapshot with the close ledger coordinates.
+    env.ledger().set_timestamp(12_345);
+    env.ledger().set_sequence_number(42);
+    client.fund(&investor, &60);
+    let snap = client
+        .get_funding_close_snapshot()
+        .expect("snapshot must exist after funding closes");
     assert_eq!(snap.total_principal, 100);
     assert_eq!(snap.funding_target, 100);
+    assert_eq!(snap.closed_at_ledger_timestamp, 12_345);
+    assert_eq!(snap.closed_at_ledger_sequence, 42);
+
+    // Settling must not alter the captured snapshot.
+    client.settle();
+    assert_eq!(client.get_funding_close_snapshot(), Some(snap));
+
+    // A separate escrow verifies the withdraw path preserves the snapshot too.
+    let withdraw_client = deploy(&env);
+    let withdraw_investor = Address::generate(&env);
+    withdraw_client.init(
+        &admin,
+        &soroban_sdk::String::from_str(&env, "SNAP_WDR"),
+        &sme,
+        &100,
+        &0,
+        &0,
+        &token.id,
+        &None,
+        &treasury,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+        &None,
+    &None::<i64>,);
+    token.stellar.mint(&withdraw_investor, &100);
+    withdraw_client.fund(&withdraw_investor, &100);
+    let snap_before_withdraw = withdraw_client
+        .get_funding_close_snapshot()
+        .expect("snapshot must exist after funding closes");
+    withdraw_client.withdraw();
+    assert_eq!(
+        withdraw_client.get_funding_close_snapshot(),
+        Some(snap_before_withdraw)
+    );
 }
 
 /// Attestation views return correct defaults and update after mutations.
@@ -1893,49 +2087,6 @@ fn test_sme_collateral_empty_asset_rejected() {
     &None::<i64>,);
     let empty_asset = soroban_sdk::Symbol::new(&env, "");
     client.record_sme_collateral_commitment(&empty_asset, &5000);
-}
-
-#[test]
-#[should_panic]
-#[ignore = "upstream latent: escrow API/test drift"]
-fn test_sme_collateral_stale_timestamp_rejected() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let (client, admin, sme) = setup(&env);
-    let (token, treasury) = free_addresses(&env);
-    client.init(
-        &admin,
-        &soroban_sdk::String::from_str(&env, "T"),
-        &sme,
-        &100,
-        &10,
-        &10,
-        &token,
-        &None,
-        &treasury,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-        &None,
-    &None::<i64>,);
-
-    let asset = soroban_sdk::Symbol::new(&env, "GOLD");
-
-    // Record at a known higher timestamp so we can move backward.
-    env.ledger().set_timestamp(5000);
-    client.record_sme_collateral_commitment(&asset, &5000);
-
-    // Simulate stale replay: move ledger timestamp backward
-    env.ledger().set_timestamp(100);
-
-    assert_contract_error(
-        client.try_record_sme_collateral_commitment(&asset, &7000),
-        EscrowError::CollateralTimestampBackwards,
-    );
 }
 
 #[test]
@@ -3467,22 +3618,22 @@ fn test_collateral_replacement_overwrites_stored_value_and_emits_prior_amount() 
 }
 
 #[test]
-#[ignore = "upstream latent: escrow API/test drift"]
 fn test_collateral_backwards_timestamp_rejected() {
     let env = Env::default();
     let (client, admin, sme) = setup(&env);
     init_for_collateral(&env, &client, &admin, &sme, "COLT004");
 
-    // Set a known positive timestamp for the first record
-    env.ledger().set_timestamp(200);
+    // Record at a known higher timestamp so we can move the ledger backwards.
+    env.ledger().set_timestamp(5000);
 
     let asset = soroban_sdk::Symbol::new(&env, "GOLD");
-    client.record_sme_collateral_commitment(&asset, &100i128);
+    let first = client.record_sme_collateral_commitment(&asset, &5000i128);
+    assert_eq!(first.recorded_at, 5000);
 
-    // Roll ledger backwards ÔÇö replacement must be rejected.
-    env.ledger().set_timestamp(env.ledger().timestamp().saturating_sub(1));
+    // Move ledger backwards — replacement must be rejected.
+    env.ledger().set_timestamp(100);
     assert_contract_error(
-        client.try_record_sme_collateral_commitment(&asset, &200i128),
+        client.try_record_sme_collateral_commitment(&asset, &7000i128),
         EscrowError::CollateralTimestampBackwards,
     );
 
@@ -3490,7 +3641,8 @@ fn test_collateral_backwards_timestamp_rejected() {
     let stored = client
         .get_sme_collateral_commitment()
         .expect("original commitment must survive rejected replacement");
-    assert_eq!(stored.amount, 100i128);
+    assert_eq!(stored.amount, 5000i128);
+    assert_eq!(stored.recorded_at, 5000);
 }
 
 #[test]
