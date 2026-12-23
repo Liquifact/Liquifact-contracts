@@ -5108,6 +5108,15 @@ impl LiquifactEscrow {
         env.storage().instance().get(&DataKey::SettledAt)
     }
 
+    /// Resolved effective yield (bps) for `investor`: the tier rate locked at their first
+    /// deposit, or the escrow base [`InvoiceEscrow::yield_bps`] when no tier applies.
+    ///
+    /// This is the preferred view; [`LiquifactEscrow::get_investor_yield_bps`] is its historical
+    /// alias and returns the same value. Pure read — no auth required, no state mutation.
+    pub fn get_effective_yield_bps(env: Env, investor: Address) -> i64 {
+        Self::get_investor_yield_bps(env, investor)
+    }
+
     /// Effective yield (bps) for this investor after their **first** deposit; later [`LiquifactEscrow::fund`]
     /// calls add principal at this rate. Defaults to [`InvoiceEscrow::yield_bps`] when unset (legacy positions).
     ///
