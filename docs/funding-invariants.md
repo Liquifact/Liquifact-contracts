@@ -523,6 +523,71 @@ Each distinct investor appears at most once in `InvestorIndex`. When an investor
 
 ---
 
+## 26. ClaimedInvestorCount ≤ UniqueFunderCount
+
+**Invariant:** The count of investors who have claimed their settled payout must never exceed
+the total number of distinct investors with a contribution.
+
+```
+ClaimedInvestorCount <= UniqueFunderCount
+```
+
+`claim_core` increments `ClaimedInvestorCount` only once per investor (the idempotency guard
+prevents a second increment), so the counter can never lawfully exceed `UniqueFunderCount`.
+A violation means `ClaimedInvestorCount` was incremented more times than there are funded
+investors — which implies a double-claim slipping past the idempotency guard or direct storage
+corruption.
+
+**Where enforced:**
+- `claim_core` in `escrow/src/lib.rs` — idempotent early-return on `InvestorClaimed` prevents
+  a second `ClaimedInvestorCount` increment for the same investor.
+- On-chain audit bit 7: `INV_CLAIMED_COUNT_EXCEEDS_INVESTORS`.
+
+---
+
+## 27. DistributedPrincipal Absent in Settled/Withdrawn States
+
+**Invariant:** `DistributedPrincipal` is `0` when `status ∈ {2, 3}` (settled, withdrawn).
+
+```
+status ∈ {2, 3}  ⟹  DistributedPrincipal == 0
+```
+
+`DistributedPrincipal` is incremented exclusively by `refund_core`, which requires
+`status == 4` (cancelled).  A non-zero value in a settled or withdrawn escrow means
+the refund path was exercised while the escrow was not in a cancelled state, implying
+a state-machine bypass or storage corruption.
+
+**Where enforced:**
+- `refund_core` in `escrow/src/lib.rs` — `guard_status_eq(env, escrow.status, 4, ...)` before
+  any `DistributedPrincipal` write.
+- On-chain audit bit 8: `INV_DISTRIBUTED_PRINCIPAL_IN_SETTLED_STATE`.
+
+---
+
+## 28. Refunded Principal ≤ Funded Amount in Cancelled Escrows
+
+**Invariant:** In a cancelled escrow (`status == 4`), the total principal returned to investors
+via `refund` or `refund_batch` must never exceed the total deposited principal.
+
+```
+status == 4  ⟹  DistributedPrincipal <= funded_amount
+```
+
+Each `refund_core` call zeroes the investor's contribution before incrementing
+`DistributedPrincipal`, so the per-investor guard (`amount = contribution; set contribution = 0`)
+ensures no investor is refunded more than they contributed.  The aggregate bound is therefore
+maintained unless there is a bug that bypasses the contribution zero-out or increments
+`DistributedPrincipal` without a matching contribution decrement.
+
+**Where enforced:**
+- `refund_core` in `escrow/src/lib.rs` — zeroes `InvestorContribution` before the token
+  transfer and before `DistributedPrincipal` is incremented (checks-effects-interactions).
+- On-chain audit bit 9: `INV_REFUND_EXCEEDS_FUNDED_CANCELLED`.
+- Generalised by Bit 3 (`INV_DISTRIBUTED_EXCEEDS_FUNDED`) which applies in all states.
+
+---
+
 ## Entrypoint Cross-Reference
 
 | Invariant | Primary entrypoints |
@@ -552,6 +617,9 @@ Each distinct investor appears at most once in `InvestorIndex`. When an investor
 | Status never regresses (#23) | all state-mutating entrypoints |
 | Remaining slots conservation (#24) | `fund`, `fund_with_commitment`, `fund_batch`, `unfund` *(planned)*, `lower_max_unique_investors`, `raise_max_unique_investors` |
 | InvestorIndex consistency (#25) | `fund`, `fund_with_commitment`, `fund_batch`, `unfund` |
+| ClaimedInvestorCount ≤ UniqueFunderCount (#26) | `claim_investor_payout`, `push_investor_payouts` |
+| DistributedPrincipal absent in settled/withdrawn (#27) | `settle`, `withdraw`, `refund`, `refund_batch` |
+| Refunded principal ≤ funded in cancelled (#28) | `refund`, `refund_batch` |
 
 ---
 
@@ -575,6 +643,9 @@ The bit constants are exported as `INV_*` `pub const` values from the crate.
 | 4 | `INV_FEE_BPS_OUT_OF_RANGE` | `ProtocolFeeBps ∈ 0..=10_000` | #20 (protocol fee conservation) |
 | 5 | `INV_BALANCE_BELOW_LIABILITY` | `token_balance >= funded_amount − DistributedPrincipal` when `status ∈ {0,1,4}` | #18 (SEP-41 balance-delta) |
 | 6 | `INV_FUNDER_COUNT_EXCEEDS_CAP` | `UniqueFunderCount <= MaxUniqueInvestorsCap` when a cap is set | #7, #8 |
+| 7 | `INV_CLAIMED_COUNT_EXCEEDS_INVESTORS` | `ClaimedInvestorCount <= UniqueFunderCount` | #21 (pro-rata aggregate payout bound) |
+| 8 | `INV_DISTRIBUTED_PRINCIPAL_IN_SETTLED_STATE` | `DistributedPrincipal == 0` when `status ∈ {2,3}` | #22, #23 |
+| 9 | `INV_REFUND_EXCEEDS_FUNDED_CANCELLED` | `DistributedPrincipal <= funded_amount` when `status == 4` | #22 (refund conservation) |
 
 **Read-only guarantee:** `check_core_invariants` never writes to storage or bumps TTLs.
 
@@ -610,3 +681,41 @@ assert total_dups   == 0                 # index integrity
 ```
 
 **Read-only guarantee:** `audit_investor_page` never writes to storage or bumps TTLs.
+
+
+### `audit_investor_claim_refund_page(env, start: u32, limit: u32) → (u32, u32, u32)` — paginated claim/refund status audit
+
+Returns `(claimed_count, refunded_count, nonzero_contributions)` over a window of
+`DataKey::InvestorIndex`, capped at `MAX_INVESTOR_READ_BATCH` (50) entries per call.  This
+companion to `audit_investor_page` lets off-chain callers rebuild per-investor settlement and
+refund sums to verify bits 7–9.
+
+| Return field | Type | Meaning |
+|---|---|---|
+| `claimed_count` | `u32` | Investors in this page whose `InvestorClaimed` flag is set |
+| `refunded_count` | `u32` | Investors in this page whose `InvestorRefunded` flag is set |
+| `nonzero_contributions` | `u32` | Investors in this page with a positive `InvestorContribution` |
+
+**Off-chain aggregation pattern:**
+
+```
+start = 0
+total_claimed = 0
+total_refunded = 0
+loop:
+  (claimed, refunded, nonzero) = audit_investor_claim_refund_page(start, 50)
+  if claimed == 0 and refunded == 0 and nonzero == 0: break
+  total_claimed  += claimed
+  total_refunded += refunded
+  start          += 50
+
+# Fully-claimed settled escrow:
+assert total_claimed  == unique_funder_count
+assert total_refunded == 0
+
+# Fully-refunded cancelled escrow:
+assert total_claimed  == 0
+assert total_refunded == unique_funder_count
+```
+
+**Read-only guarantee:** `audit_investor_claim_refund_page` never writes to storage or bumps TTLs.
