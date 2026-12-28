@@ -413,6 +413,28 @@ pub const INV_BALANCE_BELOW_LIABILITY: u32 = 1 << 5;
 /// Bit 6 — `UniqueFunderCount > MaxUniqueInvestorsCap` when a cap is configured.
 /// Implies the cap enforcement was bypassed at some point.
 pub const INV_FUNDER_COUNT_EXCEEDS_CAP: u32 = 1 << 6;
+
+/// Bit 7 — `ClaimedInvestorCount > UniqueFunderCount`.  More investor payouts have been
+/// marked claimed than there are distinct investors with a contribution.  This would
+/// require `claim_core` to increment [`DataKey::ClaimedInvestorCount`] without a
+/// matching unique investor, e.g. a double-claim bug that slips past the idempotency
+/// guard.
+pub const INV_CLAIMED_COUNT_EXCEEDS_INVESTORS: u32 = 1 << 7;
+
+/// Bit 8 — `DistributedPrincipal > 0` when `status ∈ {2, 3}`.  [`DataKey::DistributedPrincipal`]
+/// is incremented exclusively by `refund_core`, which requires `status == 4` (cancelled).
+/// A non-zero value in the settled (`2`) or withdrawn (`3`) state means the refund path
+/// was exercised outside a cancellation, implying a state-machine bypass.
+pub const INV_DISTRIBUTED_PRINCIPAL_IN_SETTLED_STATE: u32 = 1 << 8;
+
+/// Bit 9 — In status 4 (cancelled), `DistributedPrincipal > funded_amount`.  This
+/// specialises the generic [`INV_DISTRIBUTED_EXCEEDS_FUNDED`] check (Bit 3) with an
+/// explicit refund-conservation label: in a cancelled escrow the total principal
+/// returned to investors must never exceed the total principal that was deposited.
+/// Distinct from Bit 3 so callers can tell whether the excess occurred on a refund
+/// path (status 4) or some other path.
+pub const INV_REFUND_EXCEEDS_FUNDED_CANCELLED: u32 = 1 << 9;
+
 /// Upper bound on [`LiquifactEscrow::get_investor_positions`] page size.
 pub const MAX_POSITION_READ_PAGE: u32 = 20;
 
@@ -11203,6 +11225,9 @@ impl LiquifactEscrow {
     /// | 4 | `INV_FEE_BPS_OUT_OF_RANGE` | `protocol_fee_bps ∈ 0..=10_000` |
     /// | 5 | `INV_BALANCE_BELOW_LIABILITY` | `token_balance >= funded_amount - distributed_principal` when `status ∈ {0,1,4}` |
     /// | 6 | `INV_FUNDER_COUNT_EXCEEDS_CAP` | `unique_funder_count <= cap` when a cap is set |
+    /// | 7 | `INV_CLAIMED_COUNT_EXCEEDS_INVESTORS` | `claimed_investor_count <= unique_funder_count` |
+    /// | 8 | `INV_DISTRIBUTED_PRINCIPAL_IN_SETTLED_STATE` | `distributed_principal == 0` when `status ∈ {2,3}` |
+    /// | 9 | `INV_REFUND_EXCEEDS_FUNDED_CANCELLED` | `distributed_principal <= funded_amount` when `status == 4` |
     ///
     /// # Returns
     /// `u32` bitmask — `0` means all invariants hold.
@@ -11305,6 +11330,42 @@ impl LiquifactEscrow {
             }
         }
 
+        // Bit 7: claimed_investor_count <= unique_funder_count
+        // A higher count would require claim_core to increment the counter without a
+        // corresponding unique investor, e.g. a double-claim slipping past the idempotency
+        // guard.
+        let claimed_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ClaimedInvestorCount)
+            .unwrap_or(0);
+        let unique_funder_count: u32 = env
+            .storage()
+            .instance()
+            .get(&keys::unique_funder_count())
+            .unwrap_or(0);
+        if claimed_count > unique_funder_count {
+            bits |= INV_CLAIMED_COUNT_EXCEEDS_INVESTORS;
+        }
+
+        // Bit 8: distributed_principal == 0 when status ∈ {2, 3}.
+        // DistributedPrincipal is only incremented by refund_core, which requires
+        // status == 4.  Any non-zero value in a settled or withdrawn escrow means
+        // the refund path was taken in the wrong state.
+        if escrow.status == 2 || escrow.status == 3 {
+            if distributed > 0 {
+                bits |= INV_DISTRIBUTED_PRINCIPAL_IN_SETTLED_STATE;
+            }
+        }
+
+        // Bit 9: distributed_principal <= funded_amount specifically in status 4 (cancelled).
+        // Specialises Bit 3 (INV_DISTRIBUTED_EXCEEDS_FUNDED) with refund-conservation
+        // semantics: in a cancelled escrow the total refunded principal must never exceed
+        // the total deposited principal.
+        if escrow.status == 4 && distributed > escrow.funded_amount {
+            bits |= INV_REFUND_EXCEEDS_FUNDED_CANCELLED;
+        }
+
         bits
     }
 
@@ -11369,6 +11430,93 @@ impl LiquifactEscrow {
         }
 
         (sum, nonzero, duplicates)
+    }
+
+    /// Paginated investor claim/refund audit helper: iterate a window of the investor index
+    /// and return per-investor claimed and refunded flags so off-chain callers can rebuild
+    /// the per-investor settlement and refund sums.
+    ///
+    /// For each investor in the window this function reads:
+    /// - [`DataKey::InvestorClaimed`] (persistent) — whether the investor has taken their
+    ///   settled payout via [`LiquifactEscrow::claim_investor_payout`] or
+    ///   [`LiquifactEscrow::push_investor_payouts`].
+    /// - [`DataKey::InvestorRefunded`] (persistent, with legacy instance fallback) — whether
+    ///   the investor has been refunded in a cancelled escrow.
+    ///
+    /// # Arguments
+    /// * `start` — 0-based index of the first investor in this page.
+    /// * `limit` — requested page size; silently clamped to [`MAX_INVESTOR_READ_BATCH`] (50).
+    ///
+    /// # Returns
+    /// `(claimed_count, refunded_count, nonzero_contributions)` for the requested window:
+    ///
+    /// | Field | Meaning |
+    /// |-------|---------|
+    /// | `claimed_count` | Number of investors in this page whose `InvestorClaimed` flag is set |
+    /// | `refunded_count` | Number of investors in this page whose `InvestorRefunded` flag is set |
+    /// | `nonzero_contributions` | Number of investors in this page with a positive contribution |
+    ///
+    /// **Off-chain aggregation pattern:**
+    /// ```text
+    /// start = 0
+    /// total_claimed = 0
+    /// total_refunded = 0
+    /// loop:
+    ///   (claimed, refunded, nonzero) = audit_investor_claim_refund_page(start, 50)
+    ///   if claimed == 0 and refunded == 0 and nonzero == 0: break
+    ///   total_claimed  += claimed
+    ///   total_refunded += refunded
+    ///   start          += 50
+    ///
+    /// # In a fully-claimed settled escrow:
+    /// assert total_claimed == unique_funder_count
+    /// assert total_refunded == 0
+    ///
+    /// # In a fully-refunded cancelled escrow:
+    /// assert total_claimed  == 0
+    /// assert total_refunded == unique_funder_count
+    /// ```
+    ///
+    /// **Read-only:** no storage writes, no TTL bumps.  Safe for simulation.
+    pub fn audit_investor_claim_refund_page(env: Env, start: u32, limit: u32) -> (u32, u32, u32) {
+        let index: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::InvestorIndex)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let (start, end) =
+            match Self::paginate_window(start, limit, MAX_INVESTOR_READ_BATCH, index.len()) {
+                Some(w) => w,
+                None => return (0, 0, 0),
+            };
+
+        let mut claimed_count: u32 = 0;
+        let mut refunded_count: u32 = 0;
+        let mut nonzero_contributions: u32 = 0;
+
+        for i in start..end {
+            let investor = index.get(i).unwrap();
+
+            let contrib: i128 = env
+                .storage()
+                .persistent()
+                .get(&keys::investor_contribution(investor.clone()))
+                .unwrap_or(0);
+            if contrib > 0 {
+                nonzero_contributions = nonzero_contributions.saturating_add(1);
+            }
+
+            if Self::get_persistent_investor_claimed(&env, investor.clone()) {
+                claimed_count = claimed_count.saturating_add(1);
+            }
+
+            if Self::investor_refunded(&env, investor) {
+                refunded_count = refunded_count.saturating_add(1);
+            }
+        }
+
+        (claimed_count, refunded_count, nonzero_contributions)
     }
 
     /// Register a pending cross-contract callback with an authorized origin contract and expected phase.
