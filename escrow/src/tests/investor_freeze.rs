@@ -31,9 +31,9 @@ fn setup_two_investors(
 
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(env, "INV-FREEZE"),
+        &soroban_sdk::String::from_str(env, "INV_FREEZE"),
         &sme,
-        &(amount * 2),
+        &(amount * 3),
         &800i64,
         &0u64,
         &token_id,
@@ -171,7 +171,7 @@ fn frozen_investor_cannot_claim_unfrozen_can() {
 
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(&env, "INV-CLAIM-FREEZE"),
+        &soroban_sdk::String::from_str(&env, "INV_CLAIM_FREEZE"),
         &sme,
         &(amount * 2),
         &800i64,
@@ -249,7 +249,7 @@ fn frozen_investor_cannot_fund_unfrozen_can() {
 
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(&env, "INV-FUND-FREEZE"),
+        &soroban_sdk::String::from_str(&env, "INV_FUND_FREEZE"),
         &sme,
         &10_000_000i128,
         &800i64,
@@ -346,9 +346,9 @@ fn refund_batch_skips_frozen_refunds_unfrozen() {
 
     client.init(
         &admin,
-        &soroban_sdk::String::from_str(&env, "BATCH-FREEZE"),
+        &soroban_sdk::String::from_str(&env, "BATCH_FREEZE"),
         &sme,
-        &(amount * 2),
+        &(amount * 3),
         &800i64,
         &0u64,
         &token_id,
@@ -416,14 +416,14 @@ fn batch_freeze_and_unfreeze_updates_all_and_emits_event_per_address() {
     batch.push_back(investor_b.clone());
     batch.push_back(investor_c.clone());
 
+    let invoice_id = client.get_escrow().invoice_id;
     client.set_investors_frozen(&batch, &true, &77u32);
+    let all_events = env.events().all();
 
     assert_eq!(client.get_investor_freeze(&investor_a), (true, 77));
     assert_eq!(client.get_investor_freeze(&investor_b), (true, 77));
     assert_eq!(client.get_investor_freeze(&investor_c), (true, 77));
 
-    let invoice_id = client.get_escrow().invoice_id;
-    let all_events = env.events().all();
     let events = all_events.events();
     let len = events.len();
     assert!(len >= 3);
