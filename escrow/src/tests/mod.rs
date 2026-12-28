@@ -121,6 +121,7 @@ mod pauser_role;
 mod pauser_version_view;
 mod persistent_refund_flags;
 mod properties;
+mod read_api_docs;
 mod reconciliation_lifecycle;
 mod refund_batch;
 mod repayment;
